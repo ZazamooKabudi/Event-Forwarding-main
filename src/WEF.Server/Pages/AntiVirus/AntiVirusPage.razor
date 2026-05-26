@@ -69,45 +69,49 @@
 {
     <div class="card" style="margin-bottom:20px;border-color:var(--accent-warning)">
         <h3 class="card-title">@(_editing == null ? "New Rule" : $"Edit Rule — {_editing.name}")</h3>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
-            <div>
-                <label class="form-label">Rule Name *</label>
-                <input class="form-input" placeholder="e.g. Virus Detected" @bind="_fName" />
+        <div style="display:grid;grid-template-columns:1fr;gap:16px;margin-bottom:16px">
+            <div style="display:flex;gap:16px">
+                <div style="flex:3">
+                    <label class="form-label">Rule Name *</label>
+                    <input class="form-input" style="width:100%" placeholder="e.g. Virus Detected" @bind="_fName" />
+                </div>
+                <div style="flex:1">
+                    <label class="form-label">Priority (lower = first)</label>
+                    <input class="form-input" style="width:100%" type="number" @bind="_fPriority" />
+                </div>
             </div>
             <div>
-                <label class="form-label">Priority (lower = first)</label>
-                <input class="form-input" type="number" @bind="_fPriority" />
-            </div>
-            <div style="grid-column:1/-1">
                 <label class="form-label">Description</label>
-                <input class="form-input" placeholder="What does this rule capture?" @bind="_fDescription" />
+                <input class="form-input" style="width:100%" placeholder="What does this rule capture?" @bind="_fDescription" />
             </div>
-            <div style="grid-column:1/-1">
+            <div>
                 <label class="form-label">Keywords to match <span style="color:var(--text-muted);font-size:11px">(comma or newline separated)</span></label>
-                <textarea class="form-input" rows="3" placeholder="VIRUS, malware, quarantine, detected" style="font-family:monospace;font-size:12px"
-                          @bind="_fKeywords"></textarea>
+                <textarea class="form-input" rows="7" style="width:100%;font-family:monospace;font-size:13px;resize:vertical"
+                          placeholder="VIRUS, malware, quarantine, detected" @bind="_fKeywords"></textarea>
                 <div style="display:flex;align-items:center;gap:8px;margin-top:6px">
                     <input type="checkbox" id="andMatchAv" @bind="_fRequireAll" />
                     <label for="andMatchAv" style="font-size:12px;color:var(--text-secondary)">Require ALL keywords (AND logic)</label>
                 </div>
             </div>
-            <div style="grid-column:1/-1">
+            <div>
                 <label class="form-label">Output Path <span style="color:var(--text-muted);font-size:11px">(local folder or UNC path e.g. \\siem-server\av-logs)</span></label>
-                <input class="form-input" placeholder="C:\Syslog\AntiVirus  or  \\server\share\av" @bind="_fOutputPath" style="font-family:monospace" />
+                <input class="form-input" style="width:100%;font-family:monospace" placeholder="C:\Syslog\AntiVirus  or  \\server\share\av" @bind="_fOutputPath" />
+            </div>
+            <div style="display:flex;gap:16px;align-items:flex-end">
+                <div style="flex:2">
+                    <label class="form-label">File Name Prefix <span style="color:var(--text-muted);font-size:11px">(optional)</span></label>
+                    <input class="form-input" style="width:100%;font-family:monospace" placeholder="AV_THREAT" @bind="_fFileNamePrefix" />
+                </div>
+                <div style="flex:2;padding-bottom:2px">
+                    <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary)">
+                        <input type="checkbox" @bind="_fContinue" /> Continue matching other rules after this one
+                    </label>
+                </div>
             </div>
             <div>
-                <label class="form-label">File Name Prefix <span style="color:var(--text-muted);font-size:11px">(optional)</span></label>
-                <input class="form-input" placeholder="AV_THREAT" @bind="_fFileNamePrefix" style="font-family:monospace" />
-            </div>
-            <div>
-                <label class="form-label">
-                    <input type="checkbox" @bind="_fContinue" /> Continue matching other rules after this one
-                </label>
-            </div>
-            <div style="grid-column:1/-1">
                 <label class="form-label">File Content Prefix <span style="color:var(--text-muted);font-size:11px">(prepended to every output file, e.g. SIEM metadata header)</span></label>
-                <textarea class="form-input" rows="3" placeholder="SOURCE=AntiVirus&#10;SEVERITY=CRITICAL&#10;SITE=HQ" style="font-family:monospace;font-size:12px"
-                          @bind="_fFileContentPrefix"></textarea>
+                <textarea class="form-input" rows="7" style="width:100%;font-family:monospace;font-size:13px;resize:vertical"
+                          placeholder="SOURCE=AntiVirus&#10;SEVERITY=CRITICAL&#10;SITE=HQ" @bind="_fFileContentPrefix"></textarea>
             </div>
         </div>
         <div style="display:flex;align-items:center;gap:10px">

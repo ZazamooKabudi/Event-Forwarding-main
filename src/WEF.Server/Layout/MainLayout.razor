@@ -151,10 +151,6 @@
                     <span class="indicator-dot"></span>
                     @(_isConnected ? "Live" : "Disconnected")
                 </div>
-                <button @onclick="() => _helpOpen = true" title="System Guide / מדריך המערכת"
-                        style="background:transparent;border:1px solid var(--border);border-radius:50%;width:32px;height:32px;cursor:pointer;font-size:16px;color:var(--text-secondary);display:flex;align-items:center;justify-content:center;flex-shrink:0">
-                    ?
-                </button>
                 <div class="user-info">
                     <span class="user-avatar">@_userInitial</span>
                     <span class="username">@_username</span>
@@ -169,11 +165,8 @@
     </main>
 </div>
 
-<HelpPanel IsOpen="@_helpOpen" OnClose="EventCallback.Factory.Create(this, () => _helpOpen = false)" />
-
 @code {
     private bool _sidebarCollapsed;
-    private bool _helpOpen;
     private bool _isConnected = true;
     private int _newAlerts;
     private int _criticalAlerts;

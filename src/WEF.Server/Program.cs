@@ -127,6 +127,10 @@ try
     // --- Retention Cleanup ---
     builder.Services.AddHostedService<WEF.Server.Services.RetentionCleanupService>();
 
+    // --- Scheduled Reports ---
+    builder.Services.AddSingleton<WEF.Server.Services.ReportGeneratorService>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<WEF.Server.Services.ReportGeneratorService>());
+
     // --- Syslog Listener (Device Control + Anti Virus) ---
     builder.Services.AddSingleton<WEF.Collection.Engine.SyslogListenerService>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<WEF.Collection.Engine.SyslogListenerService>());

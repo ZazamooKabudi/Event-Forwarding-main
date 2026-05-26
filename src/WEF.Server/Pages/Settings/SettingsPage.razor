@@ -144,6 +144,54 @@ else
         </div>
     </div>
 
+    <!-- Report Settings -->
+    <div class="card" style="margin-bottom:20px">
+        <h3 class="card-title">Summary Reports</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:16px">
+            <div style="grid-column:1/-1">
+                <label class="form-label">Report Output Folder</label>
+                <input class="form-control" @bind="_reportOutputPath" style="width:100%;font-family:monospace"
+                       placeholder="C:\Reports\WEF  or  \\server\share\reports" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Local or UNC path where report files will be saved.</div>
+            </div>
+            <div>
+                <label class="form-label">Report Interval (days)</label>
+                <input class="form-control" type="number" @bind="_reportIntervalDays" min="1" max="365" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">
+                    How often to generate a report. Also controls the data period covered — e.g. 7 = weekly report covering 7 days.
+                </div>
+            </div>
+            <div style="display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:4px">
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary)">
+                    <input type="checkbox" @bind="_reportEnabled" />
+                    Enable scheduled report generation
+                </label>
+            </div>
+        </div>
+        @if (!string.IsNullOrEmpty(_reportLastGenerated))
+        {
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px">
+                Last generated: <span style="font-family:monospace;color:var(--text-secondary)">@_reportLastGenerated</span>
+            </div>
+        }
+        <div style="display:flex;align-items:center;gap:10px">
+            <button class="btn btn-primary" @onclick="SaveReportSettings" disabled="@_savingReport">
+                @(_savingReport ? "Saving…" : "Save Report Settings")
+            </button>
+            <button class="btn btn-secondary" @onclick="GenerateReportNow" disabled="@_generatingReport">
+                @(_generatingReport ? "Queued…" : "Generate Now")
+            </button>
+        </div>
+        @if (!string.IsNullOrEmpty(_reportMessage))
+        {
+            <div style="font-size:12px;margin-top:8px;padding:8px;border-radius:4px;
+                background:@(_reportMessageSuccess ? "rgba(0,255,128,0.08)" : "rgba(255,60,60,0.08)");
+                color:@(_reportMessageSuccess ? "var(--accent-low)" : "var(--accent-critical)")">
+                @_reportMessage
+            </div>
+        }
+    </div>
+
     @if (!string.IsNullOrEmpty(_message))
     {
         <div class="alert-message @(_success ? "success" : "error")" style="margin-bottom:16px">@_message</div>
@@ -164,6 +212,14 @@ else
     private bool _savingDbPath, _dbPathSuccess;
     private string _dbPathMessage = "";
 
+    // Reports
+    private bool _reportEnabled;
+    private int _reportIntervalDays = 1;
+    private string _reportOutputPath = @"C:\Reports\WEF";
+    private string _reportLastGenerated = "";
+    private bool _savingReport, _generatingReport, _reportMessageSuccess;
+    private string _reportMessage = "";
+
     // Collection
     private int _polling_interval = 30, _polling_max_parallel = 50, _polling_timeout = 60, _polling_max_events = 5000;
     private int _defender_startup_days = 3;
@@ -177,7 +233,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         await LoadSettings();
-        await LoadDbPath();
+        await Task.WhenAll(LoadDbPath(), LoadReportSettings());
     }
 
     private async Task LoadDbPath()
@@ -244,6 +300,64 @@ else
         finally { _loading = false; }
     }
 
+    private async Task LoadReportSettings()
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ReportSettingsDto>("/api/reports/settings");
+            if (r != null)
+            {
+                _reportEnabled = r.enabled;
+                _reportIntervalDays = r.intervalDays;
+                _reportOutputPath = r.outputPath;
+                _reportLastGenerated = string.IsNullOrEmpty(r.lastGeneratedAt) ? ""
+                    : DateTimeOffset.TryParse(r.lastGeneratedAt, out var dt)
+                        ? dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                        : r.lastGeneratedAt;
+            }
+        }
+        catch { }
+    }
+
+    private async Task SaveReportSettings()
+    {
+        if (string.IsNullOrWhiteSpace(_reportOutputPath))
+        {
+            _reportMessage = "Output path is required."; _reportMessageSuccess = false; return;
+        }
+        _savingReport = true; _reportMessage = "";
+        try
+        {
+            var resp = await Http.PutAsJsonAsync("/api/reports/settings", new
+            {
+                enabled = _reportEnabled,
+                intervalDays = _reportIntervalDays,
+                outputPath = _reportOutputPath
+            });
+            _reportMessageSuccess = resp.IsSuccessStatusCode;
+            _reportMessage = _reportMessageSuccess
+                ? "Report settings saved."
+                : $"Error: {resp.StatusCode}";
+        }
+        catch (Exception ex) { _reportMessageSuccess = false; _reportMessage = ex.Message; }
+        finally { _savingReport = false; }
+    }
+
+    private async Task GenerateReportNow()
+    {
+        _generatingReport = true; _reportMessage = "";
+        try
+        {
+            var resp = await Http.PostAsync("/api/reports/generate", null);
+            _reportMessageSuccess = resp.IsSuccessStatusCode;
+            _reportMessage = _reportMessageSuccess
+                ? "Report generation queued. Check the output folder in a few seconds."
+                : $"Error: {resp.StatusCode}";
+        }
+        catch (Exception ex) { _reportMessageSuccess = false; _reportMessage = ex.Message; }
+        finally { _generatingReport = false; }
+    }
+
     private async Task SaveSettings()
     {
         _saving = true; _message = string.Empty; StateHasChanged();
@@ -276,4 +390,5 @@ else
     record SettingDto(string key, string value, string? description);
     record DbPathDto(string path);
     record ErrorDto(string error);
+    record ReportSettingsDto(bool enabled, int intervalDays, string outputPath, string? lastGeneratedAt);
 }

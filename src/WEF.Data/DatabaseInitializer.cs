@@ -86,6 +86,9 @@ public class DatabaseInitializer
             ["ui.theme"] = ("dark", "Default UI theme (dark/light)", "UI"),
             ["ui.accent_color"] = ("#00d4ff", "UI accent color", "UI"),
             ["ui.refresh_interval_seconds"] = ("10", "Dashboard auto-refresh interval", "UI"),
+            ["report.enabled"] = ("false", "Enable scheduled summary report generation", "Reports"),
+            ["report.interval_days"] = ("1", "Report generation interval in days (also controls period covered)", "Reports"),
+            ["report.output_path"] = (@"C:\Reports\WEF", "Folder where report files are saved", "Reports"),
         };
 
         foreach (var (key, (value, desc, category)) in defaults)

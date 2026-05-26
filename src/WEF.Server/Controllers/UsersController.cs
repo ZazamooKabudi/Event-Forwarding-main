@@ -16,11 +16,13 @@ public class UsersController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
     private readonly PasswordService _passwords;
+    private readonly ILogger<UsersController> _logger;
 
-    public UsersController(ApplicationDbContext db, PasswordService passwords)
+    public UsersController(ApplicationDbContext db, PasswordService passwords, ILogger<UsersController> logger)
     {
         _db = db;
         _passwords = passwords;
+        _logger = logger;
     }
 
     [HttpGet]
@@ -68,7 +70,20 @@ public class UsersController : ControllerBase
         };
 
         _db.Users.Add(user);
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.UserCreated,
+            Username = User.Identity?.Name,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = normalized,
+            Success = true,
+            Details = $"User '{normalized}' created with role {role}"
+        });
+
         await _db.SaveChangesAsync();
+        _logger.LogInformation("User {Username} created by {Actor}", normalized, User.Identity?.Name);
         return Ok(new { user.Id });
     }
 
@@ -81,7 +96,6 @@ public class UsersController : ControllerBase
         if (!Enum.TryParse<UserRole>(req.Role, out var role))
             return BadRequest(new { error = "Invalid role" });
 
-        // Prevent downgrading the only super admin
         if (user.Role == UserRole.SuperAdmin && role != UserRole.SuperAdmin)
         {
             var superAdminCount = await _db.Users.CountAsync(u => u.Role == UserRole.SuperAdmin && u.IsActive);
@@ -89,10 +103,26 @@ public class UsersController : ControllerBase
                 return BadRequest(new { error = "Cannot remove the last Super Admin" });
         }
 
+        var oldRole = user.Role;
         user.DisplayName = req.DisplayName ?? user.DisplayName;
         user.Email = req.Email ?? user.Email;
         user.Role = role;
         user.UpdatedAt = DateTimeOffset.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.UserModified,
+            Username = User.Identity?.Name,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = user.Username,
+            Success = true,
+            OldValue = oldRole != role ? oldRole.ToString() : null,
+            NewValue = oldRole != role ? role.ToString() : null,
+            Details = oldRole != role
+                ? $"User '{user.Username}' role changed from {oldRole} to {role}"
+                : $"User '{user.Username}' profile updated"
+        });
 
         await _db.SaveChangesAsync();
         return Ok();
@@ -109,6 +139,17 @@ public class UsersController : ControllerBase
         user.LockoutEndAt = null;
         user.UpdatedAt = DateTimeOffset.UtcNow;
 
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.UserModified,
+            Username = User.Identity?.Name,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = user.Username,
+            Success = true,
+            Details = $"Account '{user.Username}' unlocked"
+        });
+
         await _db.SaveChangesAsync();
         return Ok();
     }
@@ -120,6 +161,18 @@ public class UsersController : ControllerBase
         if (user == null) return NotFound();
         user.IsActive = true;
         user.UpdatedAt = DateTimeOffset.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.UserModified,
+            Username = User.Identity?.Name,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = user.Username,
+            Success = true,
+            Details = $"Account '{user.Username}' enabled"
+        });
+
         await _db.SaveChangesAsync();
         return Ok();
     }
@@ -140,6 +193,18 @@ public class UsersController : ControllerBase
 
         user.IsActive = false;
         user.UpdatedAt = DateTimeOffset.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.UserModified,
+            Username = User.Identity?.Name,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = user.Username,
+            Success = true,
+            Details = $"Account '{user.Username}' disabled"
+        });
+
         await _db.SaveChangesAsync();
         return Ok();
     }
@@ -157,9 +222,23 @@ public class UsersController : ControllerBase
         user.MustChangePassword = true;
         user.UpdatedAt = DateTimeOffset.UtcNow;
 
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.PasswordChange,
+            Username = User.Identity?.Name,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = user.Username,
+            Success = true,
+            Details = $"Password reset for user '{user.Username}' by {User.Identity?.Name}"
+        });
+
         await _db.SaveChangesAsync();
+        _logger.LogInformation("Password reset for {Username} by {Actor}", user.Username, User.Identity?.Name);
         return Ok();
     }
+
+    private string? GetClientIp() => HttpContext.Connection.RemoteIpAddress?.ToString();
 
     public record CreateUserRequest(string Username, string Password, string? DisplayName, string? Email, string Role);
     public record UpdateUserRequest(string? DisplayName, string? Email, string Role);

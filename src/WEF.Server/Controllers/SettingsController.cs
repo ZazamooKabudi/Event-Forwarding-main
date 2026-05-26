@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
+using WEF.Core.Enums;
+using WEF.Core.Models;
 using WEF.Data;
 
 namespace WEF.Server.Controllers;
@@ -12,8 +14,15 @@ namespace WEF.Server.Controllers;
 public class SettingsController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
+    private readonly IConfiguration _config;
+    private readonly ILogger<SettingsController> _logger;
 
-    public SettingsController(ApplicationDbContext db) => _db = db;
+    public SettingsController(ApplicationDbContext db, IConfiguration config, ILogger<SettingsController> logger)
+    {
+        _db = db;
+        _config = config;
+        _logger = logger;
+    }
 
     [HttpGet]
     [Authorize(Policy = "RequireAdmin")]
@@ -35,6 +44,7 @@ public class SettingsController : ControllerBase
             return BadRequest(new { error = "No settings provided" });
 
         var username = User.Identity?.Name ?? "system";
+        var changed = new List<string>();
         foreach (var (key, value) in updates)
         {
             var setting = await _db.SystemConfigurations.FirstOrDefaultAsync(s => s.Key == key);
@@ -43,10 +53,25 @@ public class SettingsController : ControllerBase
                 setting.Value = value;
                 setting.UpdatedAt = DateTimeOffset.UtcNow;
                 setting.UpdatedBy = username;
+                changed.Add(key);
             }
         }
 
+        if (changed.Count > 0)
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                Action = AuditAction.ConfigurationChanged,
+                Username = username,
+                IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                ResourceType = "SystemConfiguration",
+                Success = true,
+                Details = $"Updated {changed.Count} setting(s): {string.Join(", ", changed)}"
+            });
+        }
+
         await _db.SaveChangesAsync();
+        _logger.LogInformation("Settings updated by {User}: {Keys}", username, string.Join(", ", changed));
         return Ok(new { message = "Settings updated" });
     }
 
@@ -227,6 +252,59 @@ public class SettingsController : ControllerBase
         }
     }
 
+    // ─── Database Path ─────────────────────────────────────────────────────────
+
+    [HttpGet("db-path")]
+    [Authorize(Policy = "RequireAdmin")]
+    public IActionResult GetDbPath()
+    {
+        var path = _config["Database:Path"] ?? @"C:\SQL_DB\Event-Forwarding\wef.db";
+        return Ok(new { path });
+    }
+
+    [HttpPut("db-path")]
+    [Authorize(Policy = "RequireAdmin")]
+    public async Task<IActionResult> UpdateDbPath([FromBody] DbPathRequest req)
+    {
+        if (string.IsNullOrWhiteSpace(req.Path))
+            return BadRequest(new { error = "Path is required" });
+
+        var appSettingsPath = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+        if (!System.IO.File.Exists(appSettingsPath))
+            return StatusCode(500, new { error = $"appsettings.json not found at {appSettingsPath}" });
+
+        try
+        {
+            var json = await System.IO.File.ReadAllTextAsync(appSettingsPath);
+            var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+            node["Database"]!["Path"] = req.Path.Trim();
+            var opts = new JsonSerializerOptions { WriteIndented = true };
+            await System.IO.File.WriteAllTextAsync(appSettingsPath, node.ToJsonString(opts));
+
+            _db.AuditLogs.Add(new AuditLog
+            {
+                Action = AuditAction.ConfigurationChanged,
+                Username = User.Identity?.Name,
+                IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                ResourceType = "DatabasePath",
+                OldValue = _config["Database:Path"],
+                NewValue = req.Path.Trim(),
+                Success = true,
+                Details = $"Database path changed to '{req.Path.Trim()}'"
+            });
+            await _db.SaveChangesAsync();
+
+            _logger.LogInformation("Database path updated to {Path} by {User}", req.Path, User.Identity?.Name);
+            return Ok(new { message = "Database path saved. Server restart required for the change to take effect.", requiresRestart = true });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to update database path");
+            return StatusCode(500, new { error = $"Failed to update appsettings.json: {ex.Message}" });
+        }
+    }
+
     public record IpRangeRequest(string Range);
     public record ScanConfigRequest(bool AutoScan, int ScanIntervalMinutes);
+    public record DbPathRequest(string Path);
 }

@@ -30,6 +30,7 @@ public class DatabaseInitializer
         await SeedAdminUserAsync();
         await SeedDefaultConfigurationAsync();
         await SeedDefaultEventRulesAsync();
+        await MigrateRetentionDefaultsAsync();
 
         _logger.LogInformation("Database initialization complete.");
     }
@@ -76,7 +77,8 @@ public class DatabaseInitializer
             ["alerts.email_notify"] = ("false", "Email notifications for critical alerts", "Alerts"),
             ["retention.events_days"] = ("90", "Event retention period in days", "Retention"),
             ["retention.alerts_days"] = ("365", "Alert retention period in days", "Retention"),
-            ["retention.audit_days"] = ("730", "Audit log retention period in days", "Retention"),
+            ["retention.audit_days"] = ("30", "Audit log retention period in days", "Retention"),
+            ["retention.syslog_days"] = ("30", "Syslog entry retention period in days", "Retention"),
             ["auth.session_timeout_minutes"] = ("480", "Session timeout in minutes", "Security"),
             ["auth.max_failed_logins"] = ("5", "Maximum failed login attempts before lockout", "Security"),
             ["auth.lockout_minutes"] = ("30", "Account lockout duration in minutes", "Security"),
@@ -101,6 +103,32 @@ public class DatabaseInitializer
         }
 
         await _db.SaveChangesAsync();
+    }
+
+    private async Task MigrateRetentionDefaultsAsync()
+    {
+        // Reduce legacy 730-day audit retention to 30 days on existing DBs
+        var auditRetention = await _db.SystemConfigurations
+            .FirstOrDefaultAsync(c => c.Key == "retention.audit_days");
+        if (auditRetention != null && auditRetention.Value == "730")
+        {
+            auditRetention.Value = "30";
+            await _db.SaveChangesAsync();
+            _logger.LogInformation("Migrated retention.audit_days from 730 to 30");
+        }
+
+        // Add syslog retention entry if missing
+        if (!await _db.SystemConfigurations.AnyAsync(c => c.Key == "retention.syslog_days"))
+        {
+            _db.SystemConfigurations.Add(new SystemConfiguration
+            {
+                Key = "retention.syslog_days",
+                Value = "30",
+                Description = "Syslog entry retention period in days",
+                Category = "Retention"
+            });
+            await _db.SaveChangesAsync();
+        }
     }
 
     private async Task SeedDefaultEventRulesAsync()

@@ -39,30 +39,51 @@ public class AuthController : ControllerBase
         if (!ModelState.IsValid)
             return BadRequest(ModelState);
 
-        // Normalize username - prevent case-sensitive bypass
         var username = request.Username?.Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(username))
             return Unauthorized(new { error = "Invalid credentials" });
 
+        var ip = GetClientIp();
+        var ua = Request.Headers["User-Agent"].FirstOrDefault();
+
         var user = await _db.Users
             .FirstOrDefaultAsync(u => u.Username.ToLower() == username && u.IsActive);
 
-        // Always hash to prevent timing attacks even on invalid users
         if (user == null)
         {
             _passwords.HashPassword("dummy-password-to-prevent-timing-attack");
-            LogFailedLogin(null, username, GetClientIp());
+            _logger.LogWarning("Failed login attempt for unknown user {Username} from {IP}", username, ip);
+            _db.AuditLogs.Add(new AuditLog
+            {
+                Action = AuditAction.FailedLogin,
+                Username = username,
+                IpAddress = ip,
+                Success = false,
+                ErrorMessage = "User not found",
+                Details = $"Failed login: user '{username}' does not exist",
+                UserAgent = ua
+            });
+            await _db.SaveChangesAsync();
             return Unauthorized(new { error = "Invalid credentials" });
         }
 
-        // Check lockout
         if (user.IsLockedOut && user.LockoutEndAt > DateTimeOffset.UtcNow)
         {
             var remaining = (int)(user.LockoutEndAt!.Value - DateTimeOffset.UtcNow).TotalMinutes;
+            _db.AuditLogs.Add(new AuditLog
+            {
+                Action = AuditAction.FailedLogin,
+                Username = username,
+                IpAddress = ip,
+                Success = false,
+                ErrorMessage = $"Account locked for {remaining} more minutes",
+                Details = $"Login blocked: account locked until {user.LockoutEndAt:HH:mm}",
+                UserAgent = ua
+            });
+            await _db.SaveChangesAsync();
             return Unauthorized(new { error = $"Account locked. Try again in {remaining} minutes." });
         }
 
-        // Clear expired lockout
         if (user.IsLockedOut && user.LockoutEndAt <= DateTimeOffset.UtcNow)
         {
             user.IsLockedOut = false;
@@ -73,15 +94,32 @@ public class AuthController : ControllerBase
         {
             user.FailedLoginAttempts++;
 
+            var locked = false;
             if (user.FailedLoginAttempts >= MaxFailedAttempts)
             {
                 user.IsLockedOut = true;
                 user.LockoutEndAt = DateTimeOffset.UtcNow.AddMinutes(LockoutMinutes);
+                locked = true;
                 _logger.LogWarning("Account {Username} locked after {Count} failures", username, user.FailedLoginAttempts);
             }
 
+            _db.AuditLogs.Add(new AuditLog
+            {
+                Action = AuditAction.FailedLogin,
+                Username = username,
+                IpAddress = ip,
+                ResourceType = "User",
+                ResourceId = user.Id.ToString(),
+                Success = false,
+                ErrorMessage = "Invalid password",
+                Details = locked
+                    ? $"Failed login (attempt {user.FailedLoginAttempts}/{MaxFailedAttempts}) — account locked for {LockoutMinutes} min"
+                    : $"Failed login attempt {user.FailedLoginAttempts}/{MaxFailedAttempts}",
+                UserAgent = ua
+            });
+
             await _db.SaveChangesAsync();
-            LogFailedLogin(user.Id, username, GetClientIp());
+            _logger.LogWarning("Failed login for {Username} from {IP} (attempt {N})", username, ip, user.FailedLoginAttempts);
             return Unauthorized(new { error = "Invalid credentials" });
         }
 
@@ -89,7 +127,7 @@ public class AuthController : ControllerBase
         user.FailedLoginAttempts = 0;
         user.IsLockedOut = false;
         user.LastLoginAt = DateTimeOffset.UtcNow;
-        user.LastLoginIp = GetClientIp();
+        user.LastLoginIp = ip;
 
         var (token, expiry) = _jwt.GenerateAccessToken(user);
         var refreshToken = _jwt.GenerateRefreshToken();
@@ -97,9 +135,20 @@ public class AuthController : ControllerBase
         user.RefreshToken = refreshToken;
         user.RefreshTokenExpiresAt = _jwt.GetRefreshTokenExpiry();
 
-        await _db.SaveChangesAsync();
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.Login,
+            Username = username,
+            IpAddress = ip,
+            ResourceType = "User",
+            ResourceId = user.Id.ToString(),
+            Success = true,
+            Details = $"Successful login — role: {user.Role}",
+            UserAgent = ua
+        });
 
-        _logger.LogInformation("User {Username} logged in from {IP}", username, GetClientIp());
+        await _db.SaveChangesAsync();
+        _logger.LogInformation("User {Username} logged in from {IP} (role: {Role})", username, ip, user.Role);
 
         return Ok(new LoginResponse(
             token,
@@ -141,13 +190,30 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> Logout()
     {
         var userId = GetUserId();
+        var username = User.Identity?.Name ?? "unknown";
+        var ip = GetClientIp();
+
         var user = await _db.Users.FindAsync(userId);
         if (user != null)
         {
             user.RefreshToken = null;
             user.RefreshTokenExpiresAt = null;
-            await _db.SaveChangesAsync();
         }
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.Logout,
+            Username = username,
+            IpAddress = ip,
+            ResourceType = "User",
+            ResourceId = userId.ToString(),
+            Success = true,
+            Details = $"User '{username}' logged out",
+            UserAgent = Request.Headers["User-Agent"].FirstOrDefault()
+        });
+
+        await _db.SaveChangesAsync();
+        _logger.LogInformation("User {Username} logged out from {IP}", username, ip);
         return Ok(new { message = "Logged out" });
     }
 
@@ -164,7 +230,20 @@ public class AuthController : ControllerBase
             return NotFound();
 
         if (!_passwords.VerifyPassword(request.CurrentPassword, user.PasswordHash))
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                Action = AuditAction.PasswordChange,
+                Username = user.Username,
+                IpAddress = GetClientIp(),
+                ResourceType = "User",
+                ResourceId = userId.ToString(),
+                Success = false,
+                ErrorMessage = "Current password incorrect"
+            });
+            await _db.SaveChangesAsync();
             return BadRequest(new { error = "Current password is incorrect" });
+        }
 
         if (!_passwords.MeetsComplexityRequirements(request.NewPassword))
             return BadRequest(new { error = "New password does not meet complexity requirements (min 8 chars, uppercase, lowercase, and digit or special char)" });
@@ -177,8 +256,18 @@ public class AuthController : ControllerBase
         user.LastPasswordChangeAt = DateTimeOffset.UtcNow;
         user.PasswordExpiresAt = DateTimeOffset.UtcNow.AddDays(90);
 
-        await _db.SaveChangesAsync();
+        _db.AuditLogs.Add(new AuditLog
+        {
+            Action = AuditAction.PasswordChange,
+            Username = user.Username,
+            IpAddress = GetClientIp(),
+            ResourceType = "User",
+            ResourceId = userId.ToString(),
+            Success = true,
+            Details = "Password changed successfully"
+        });
 
+        await _db.SaveChangesAsync();
         _logger.LogInformation("Password changed for user {Username}", user.Username);
         return Ok(new { message = "Password changed successfully" });
     }
@@ -201,11 +290,6 @@ public class AuthController : ControllerBase
             mustChangePassword = user.MustChangePassword,
             lastLoginAt = user.LastLoginAt
         });
-    }
-
-    private void LogFailedLogin(long? userId, string username, string? ip)
-    {
-        _logger.LogWarning("Failed login attempt for {Username} from {IP}", username, ip);
     }
 
     private long GetUserId()

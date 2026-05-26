@@ -116,6 +116,34 @@ else
         </div>
     </div>
 
+    <!-- Database Settings -->
+    <div class="card" style="margin-bottom:20px">
+        <h3 class="card-title">Database</h3>
+        <div>
+            <label class="form-label">Database File Path</label>
+            <div style="display:flex;gap:8px">
+                <input class="form-control" @bind="_dbPath" style="flex:1;font-family:monospace"
+                       placeholder="C:\SQL_DB\Event-Forwarding\wef.db" />
+                <button class="btn btn-secondary" @onclick="SaveDbPath" disabled="@_savingDbPath" style="white-space:nowrap">
+                    @(_savingDbPath ? "Saving…" : "Save Path")
+                </button>
+            </div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px">
+                Default: <span style="font-family:monospace">C:\SQL_DB\Event-Forwarding\wef.db</span> —
+                Supports any local or network path. Changes take effect on next server restart.
+                The existing DB file is NOT moved automatically.
+            </div>
+            @if (!string.IsNullOrEmpty(_dbPathMessage))
+            {
+                <div style="font-size:12px;margin-top:6px;padding:8px;border-radius:4px;
+                    background:@(_dbPathSuccess ? "rgba(0,255,128,0.08)" : "rgba(255,60,60,0.08)");
+                    color:@(_dbPathSuccess ? "var(--accent-low)" : "var(--accent-critical)")">
+                    @_dbPathMessage
+                </div>
+            }
+        </div>
+    </div>
+
     @if (!string.IsNullOrEmpty(_message))
     {
         <div class="alert-message @(_success ? "success" : "error")" style="margin-bottom:16px">@_message</div>
@@ -132,6 +160,9 @@ else
 @code {
     private bool _loading = true, _saving = false, _success;
     private string _message = string.Empty;
+    private string _dbPath = "";
+    private bool _savingDbPath, _dbPathSuccess;
+    private string _dbPathMessage = "";
 
     // Collection
     private int _polling_interval = 30, _polling_max_parallel = 50, _polling_timeout = 60, _polling_max_events = 5000;
@@ -143,7 +174,44 @@ else
     // Alerts
     private int _alert_brute_force = 10, _alert_brute_window = 5, _alert_spray_accounts = 5;
 
-    protected override async Task OnInitializedAsync() => await LoadSettings();
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadSettings();
+        await LoadDbPath();
+    }
+
+    private async Task LoadDbPath()
+    {
+        try
+        {
+            var result = await Http.GetFromJsonAsync<DbPathDto>("/api/settings/db-path");
+            _dbPath = result?.path ?? "";
+        }
+        catch { }
+    }
+
+    private async Task SaveDbPath()
+    {
+        if (string.IsNullOrWhiteSpace(_dbPath)) { _dbPathMessage = "Path cannot be empty."; _dbPathSuccess = false; return; }
+        _savingDbPath = true; _dbPathMessage = "";
+        try
+        {
+            var resp = await Http.PutAsJsonAsync("/api/settings/db-path", new { path = _dbPath });
+            if (resp.IsSuccessStatusCode)
+            {
+                _dbPathSuccess = true;
+                _dbPathMessage = "Path saved. Restart the server for the change to take effect.";
+            }
+            else
+            {
+                _dbPathSuccess = false;
+                var err = await resp.Content.ReadFromJsonAsync<ErrorDto>();
+                _dbPathMessage = $"Error: {err?.error ?? resp.StatusCode.ToString()}";
+            }
+        }
+        catch (Exception ex) { _dbPathSuccess = false; _dbPathMessage = ex.Message; }
+        finally { _savingDbPath = false; }
+    }
 
     private async Task LoadSettings()
     {
@@ -206,4 +274,6 @@ else
     }
 
     record SettingDto(string key, string value, string? description);
+    record DbPathDto(string path);
+    record ErrorDto(string error);
 }

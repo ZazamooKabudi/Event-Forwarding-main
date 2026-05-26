@@ -1,0 +1,9 @@
+@inject WEF.Server.Services.WEFAuthStateProvider AuthProvider
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await AuthProvider.InitializeFromStorageAsync();
+    }
+}

@@ -1,0 +1,251 @@
+@page "/settings/audit-logs"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@inject HttpClient Http
+@implements IDisposable
+
+<PageTitle>Audit Logs - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Audit Logs</h1>
+        <p class="page-subtitle">System actions · User operations · Security events</p>
+    </div>
+    <button class="btn btn-primary btn-sm" @onclick="LoadData">⟳ Refresh</button>
+</div>
+
+<!-- Summary Stats -->
+@if (_summary != null)
+{
+    <div class="stats-grid" style="margin-bottom:20px">
+        <div class="stat-card">
+            <div class="stat-label">TOTAL ACTIONS (24H)</div>
+            <div class="stat-value">@_summary.total</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-critical)">
+            <div class="stat-label">FAILURES (24H)</div>
+            <div class="stat-value" style="color:var(--accent-critical)">@_summary.failures</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">UNIQUE USERS (24H)</div>
+            <div class="stat-value">@_summary.uniqueUsers</div>
+        </div>
+    </div>
+
+    @if (_summary.recentFailures?.Length > 0)
+    {
+        <div class="card" style="margin-bottom:20px;border-color:var(--accent-critical)">
+            <h3 class="card-title" style="color:var(--accent-critical)">Recent Failures</h3>
+            <table class="data-table" style="margin:-4px">
+                <thead><tr><th>TIME</th><th>ACTION</th><th>USER</th><th>IP</th><th>ERROR</th></tr></thead>
+                <tbody>
+                    @foreach (var f in _summary.recentFailures)
+                    {
+                        <tr>
+                            <td class="mono" style="font-size:11px">@f.Timestamp.ToLocalTime().ToString("MM-dd HH:mm:ss")</td>
+                            <td><span class="severity-badge severity-high">@f.action</span></td>
+                            <td class="mono" style="font-size:12px">@f.Username</td>
+                            <td class="mono" style="font-size:11px">@f.IpAddress</td>
+                            <td style="font-size:11px;color:var(--text-muted);max-width:200px">
+                                <span class="truncate" title="@f.ErrorMessage">@f.ErrorMessage</span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+<!-- Filters -->
+<div class="card" style="margin-bottom:16px">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+        <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Action</label>
+            <select class="form-select" style="min-width:180px" @bind="_filterAction">
+                <option value="">All Actions</option>
+                @foreach (var a in _actions)
+                {
+                    <option value="@a">@a</option>
+                }
+            </select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Username</label>
+            <input class="form-input" placeholder="Filter by user..." @bind="_filterUsername" style="min-width:160px" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+            <label style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Result</label>
+            <select class="form-select" @bind="_filterSuccess">
+                <option value="">All</option>
+                <option value="true">Success Only</option>
+                <option value="false">Failures Only</option>
+            </select>
+        </div>
+        <button class="btn btn-primary btn-sm" @onclick="ApplyFilters">Apply Filters</button>
+        <button class="btn btn-secondary btn-sm" @onclick="ResetFilters">Reset</button>
+    </div>
+</div>
+
+<!-- Log Table -->
+<div class="card">
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+    }
+    else if (_result != null)
+    {
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <span style="font-size:12px;color:var(--text-muted)">@_result.total records · Page @_result.page of @_result.pages</span>
+            <div style="display:flex;gap:8px">
+                <button class="btn btn-secondary btn-sm" @onclick="PrevPage" disabled="@(_currentPage <= 1)">← Prev</button>
+                <button class="btn btn-secondary btn-sm" @onclick="NextPage" disabled="@(_currentPage >= _result.pages)">Next →</button>
+            </div>
+        </div>
+
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>TIME</th>
+                    <th>ACTION</th>
+                    <th>USER</th>
+                    <th>RESOURCE</th>
+                    <th>IP</th>
+                    <th>DETAILS</th>
+                    <th>STATUS</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var log in _result.logs)
+                {
+                    <tr>
+                        <td class="mono" style="font-size:11px;white-space:nowrap">@log.Timestamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td>
+                            <span class="mitre-badge" style="@GetActionStyle(log.action)">@log.action</span>
+                        </td>
+                        <td class="mono" style="font-size:12px">@log.Username</td>
+                        <td style="font-size:12px;max-width:160px">
+                            @if (!string.IsNullOrEmpty(log.ResourceType))
+                            {
+                                <span style="color:var(--text-muted)">@log.ResourceType</span>
+                                @if (!string.IsNullOrEmpty(log.ResourceId))
+                                {
+                                    <span class="mono" style="font-size:11px;margin-left:4px">@log.ResourceId</span>
+                                }
+                            }
+                        </td>
+                        <td class="mono" style="font-size:11px">@log.IpAddress</td>
+                        <td style="font-size:11px;color:var(--text-muted);max-width:200px">
+                            <span class="truncate" title="@log.Details">@log.Details</span>
+                        </td>
+                        <td>
+                            @if (log.Success)
+                            {
+                                <span style="color:var(--accent-low);font-size:11px">✓ OK</span>
+                            }
+                            else
+                            {
+                                <span style="color:var(--accent-critical);font-size:11px" title="@log.ErrorMessage">✗ FAIL</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <div style="text-align:center;padding:40px;color:var(--text-muted)">No audit log data available</div>
+    }
+</div>
+
+@code {
+    private AuditResult? _result;
+    private SummaryData? _summary;
+    private string[] _actions = Array.Empty<string>();
+    private bool _loading;
+    private int _currentPage = 1;
+
+    private string _filterAction = "";
+    private string _filterUsername = "";
+    private string _filterSuccess = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Task.WhenAll(LoadSummary(), LoadActions(), LoadData());
+    }
+
+    private async Task LoadSummary()
+    {
+        try { _summary = await Http.GetFromJsonAsync<SummaryData>("/api/audit-logs/summary"); }
+        catch { }
+    }
+
+    private async Task LoadActions()
+    {
+        try { _actions = await Http.GetFromJsonAsync<string[]>("/api/audit-logs/actions") ?? Array.Empty<string>(); }
+        catch { }
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            var qs = $"?page={_currentPage}&pageSize=50";
+            if (!string.IsNullOrEmpty(_filterAction)) qs += $"&action={Uri.EscapeDataString(_filterAction)}";
+            if (!string.IsNullOrEmpty(_filterUsername)) qs += $"&username={Uri.EscapeDataString(_filterUsername)}";
+            if (!string.IsNullOrEmpty(_filterSuccess)) qs += $"&successOnly={_filterSuccess}";
+            _result = await Http.GetFromJsonAsync<AuditResult>($"/api/audit-logs{qs}");
+        }
+        catch { _result = null; }
+        finally { _loading = false; }
+    }
+
+    private async Task ApplyFilters()
+    {
+        _currentPage = 1;
+        await LoadData();
+    }
+
+    private async Task ResetFilters()
+    {
+        _filterAction = "";
+        _filterUsername = "";
+        _filterSuccess = "";
+        _currentPage = 1;
+        await LoadData();
+    }
+
+    private async Task PrevPage()
+    {
+        if (_currentPage > 1) { _currentPage--; await LoadData(); }
+    }
+
+    private async Task NextPage()
+    {
+        if (_result != null && _currentPage < _result.pages) { _currentPage++; await LoadData(); }
+    }
+
+    private string GetActionStyle(string action) => action switch
+    {
+        "Login" or "Logout" => "",
+        "FailedLogin" => "border-color:var(--accent-warning);color:var(--accent-warning)",
+        "UserCreated" or "UserModified" or "UserDeleted" => "border-color:var(--accent);color:var(--accent)",
+        "RuleCreated" or "RuleModified" or "RuleDeleted" => "border-color:var(--accent-medium);color:var(--accent-medium)",
+        "ConfigurationChanged" => "border-color:var(--accent-high);color:var(--accent-high)",
+        _ => ""
+    };
+
+    public void Dispose() { }
+
+    record AuditResult(int total, int page, int pageSize, int pages, AuditEntry[] logs);
+    record AuditEntry(long Id, string action, string? Username, string? IpAddress,
+        string? ResourceType, string? ResourceId, string? Details,
+        string? OldValue, string? NewValue, bool Success, string? ErrorMessage,
+        DateTimeOffset Timestamp, string? UserAgent, string? CorrelationId);
+    record SummaryData(int total, int failures, int uniqueUsers,
+        ActionCount[] byAction, FailureEntry[] recentFailures);
+    record ActionCount(string action, int count);
+    record FailureEntry(long Id, string action, string? Username, string? IpAddress,
+        string? ErrorMessage, DateTimeOffset Timestamp);
+}

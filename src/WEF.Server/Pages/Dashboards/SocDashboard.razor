@@ -1,0 +1,340 @@
+@page "/"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@implements IDisposable
+@using WEF.Core.Enums
+@inject HttpClient Http
+@inject IJSRuntime JS
+
+<PageTitle>SOC Dashboard - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Security Operations Dashboard</h1>
+        <p class="page-subtitle">Real-time security posture overview · Last updated: @_lastUpdate.ToString("HH:mm:ss")</p>
+    </div>
+    <div class="flex gap-8" style="align-items:center">
+        <span style="font-size:12px;color:var(--text-muted)">@(_autoRefresh ? $"Refresh in {_countdown}s" : "Paused")</span>
+        <button class="btn btn-secondary btn-sm" @onclick="() => { _autoRefresh = !_autoRefresh; _countdown = 30; }">
+            @(_autoRefresh ? "⏸ Pause" : "▶ Resume") Auto-Refresh
+        </button>
+        <button class="btn btn-primary btn-sm" @onclick="LoadDashboard">⟳ Refresh</button>
+    </div>
+</div>
+
+<!-- Critical Alert Banner -->
+@if (_data?.alerts?.criticalAlerts > 0)
+{
+    <div class="critical-banner">
+        <span class="status-dot critical" style="display:inline-block;margin-right:8px;"></span>
+        <strong>CRITICAL:</strong> @_data.alerts.criticalAlerts critical alert(s) require immediate attention.
+        <a href="/alerts?severity=Critical&status=New" class="btn btn-danger btn-sm" style="margin-left:12px">View Critical Alerts →</a>
+    </div>
+}
+
+<!-- Top Stats Row -->
+<div class="stat-grid">
+    <div class="stat-card @(_data?.alerts?.criticalAlerts > 0 ? "critical" : "")">
+        <div class="stat-label">CRITICAL ALERTS</div>
+        <div class="stat-value critical">@(_data?.alerts?.criticalAlerts ?? 0)</div>
+        <div class="stat-change">@(_data?.alerts?.highAlerts ?? 0) high severity pending</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-label">OPEN ALERTS</div>
+        <div class="stat-value accent">@(_data?.alerts?.newAlerts ?? 0)</div>
+        <div class="stat-change">+@(_data?.alerts?.lastHour ?? 0) in last hour</div>
+    </div>
+
+    <div class="stat-card @(_data?.computers?.offline > 0 ? "high" : "success")">
+        <div class="stat-label">SYSTEMS ONLINE</div>
+        <div class="stat-value">@(_data?.computers?.online ?? 0) <span style="font-size:16px;color:var(--text-muted)">/ @(_data?.computers?.total ?? 0)</span></div>
+        <div class="stat-change text-@(_data?.computers?.offline > 0 ? "high" : "success")">@(_data?.computers?.offline ?? 0) offline</div>
+    </div>
+
+    <div class="stat-card">
+        <div class="stat-label">EVENTS (24H)</div>
+        <div class="stat-value accent">@FormatCount(_data?.events?.last24h ?? 0)</div>
+        <div class="stat-change">@FormatCount(_data?.events?.lastHour ?? 0) in last hour</div>
+    </div>
+
+    <div class="stat-card @(_data?.computers?.highRisk > 0 ? "high" : "")">
+        <div class="stat-label">HIGH-RISK HOSTS</div>
+        <div class="stat-value high">@(_data?.computers?.highRisk ?? 0)</div>
+        <div class="stat-change">Risk score ≥ 7.0</div>
+    </div>
+
+</div>
+
+<!-- Critical / High Event Tiles -->
+@if (_data?.recentCriticalEvents?.Length > 0)
+{
+    <div style="margin-bottom:20px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+            <h3 style="font-size:14px;font-weight:700;color:var(--accent-critical);letter-spacing:1px;margin:0">
+                ⚠ CRITICAL &amp; HIGH SEVERITY EVENTS
+            </h3>
+            <a href="/events?severity=Critical" class="btn btn-secondary btn-xs">View All</a>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px">
+            @foreach (var ev in _data.recentCriticalEvents)
+            {
+                <div class="stat-card @(ev.severity == "Critical" ? "" : "")"
+                     style="border-color:@(ev.severity == "Critical" ? "var(--accent-critical)" : "var(--accent-high)");
+                            padding:12px 14px;cursor:pointer;transition:transform .1s"
+                     @onclick='() => Nav.NavigateTo($"/events?id={ev.id}")'>
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:6px">
+                        <span class="severity-badge severity-@ev.severity.ToLower()">@ev.severity</span>
+                        <span class="mono" style="font-size:10px;color:var(--text-muted)">@FormatTime(ev.timeCreated)</span>
+                    </div>
+                    <div style="font-size:12px;font-weight:600;margin-bottom:4px">
+                        Event <span class="mono" style="color:var(--accent)">@ev.eventId</span>
+                        @if (!string.IsNullOrEmpty(ev.category) && ev.category != "None")
+                        {
+                            <span class="mitre-badge" style="margin-left:6px;font-size:10px">@ev.category.Replace("_", " ")</span>
+                        }
+                    </div>
+                    <div style="font-size:11px;color:var(--text-muted);margin-bottom:3px">
+                        @ev.logName
+                        @if (!string.IsNullOrEmpty(ev.hostname))
+                        {
+                            <span> · <span class="mono">@ev.hostname</span></span>
+                        }
+                    </div>
+                    @if (!string.IsNullOrEmpty(ev.subjectUser) || !string.IsNullOrEmpty(ev.targetUser))
+                    {
+                        <div style="font-size:11px;color:var(--text-secondary)">
+                            @if (!string.IsNullOrEmpty(ev.subjectUser)) { <span>@ev.subjectUser</span> }
+                            @if (!string.IsNullOrEmpty(ev.targetUser)) { <span style="margin-left:4px">→ @ev.targetUser</span> }
+                        </div>
+                    }
+                    @if (!string.IsNullOrEmpty(ev.mitreTactic))
+                    {
+                        <div style="font-size:10px;color:var(--accent-warning);margin-top:4px">MITRE: @ev.mitreTactic</div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}
+
+<!-- Main Dashboard Grid -->
+<div class="grid-2">
+    <!-- Recent Critical Alerts -->
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <div class="card-title">⚡ Critical & High Alerts</div>
+                <div class="card-subtitle">Requires immediate attention</div>
+            </div>
+            <a href="/alerts" class="btn btn-secondary btn-xs">View All</a>
+        </div>
+
+        @if (_data?.recentCritical?.Length > 0)
+        {
+            <div style="overflow-x:auto">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Severity</th>
+                            <th>Alert</th>
+                            <th>Host</th>
+                            <th>Category</th>
+                            <th>Time</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var alert in _data.recentCritical)
+                        {
+                            <tr class="event-row @alert.severity.ToLower()" @onclick='() => Nav.NavigateTo($"/alerts/{alert.id}")'>
+                                <td><span class="severity-badge severity-@alert.severity.ToLower()">@alert.severity</span></td>
+                                <td class="truncate" style="max-width:200px">@alert.title</td>
+                                <td class="mono">@alert.host</td>
+                                <td><span class="mitre-badge">@alert.category</span></td>
+                                <td class="text-muted mono">@FormatTime(alert.time)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else
+        {
+            <div class="empty-state">
+                <div class="empty-icon">✓</div>
+                <div class="empty-title">No Critical Alerts</div>
+                <div class="empty-desc">No active critical or high severity alerts</div>
+            </div>
+        }
+    </div>
+
+    <!-- Top Risk Hosts -->
+    <div class="card">
+        <div class="card-header">
+            <div>
+                <div class="card-title">◉ Risk Heatmap - Top Hosts</div>
+                <div class="card-subtitle">Hosts ranked by risk score</div>
+            </div>
+            <a href="/computers" class="btn btn-secondary btn-xs">All Hosts</a>
+        </div>
+
+        @if (_data?.topRiskyHosts?.Length > 0)
+        {
+            <div style="display:flex;flex-direction:column;gap:8px">
+                @foreach (var host in _data.topRiskyHosts)
+                {
+                    <div class="host-risk-row" @onclick='() => Nav.NavigateTo($"/computers/{host.id}")'>
+                        <div class="flex" style="justify-content:space-between;align-items:center">
+                            <div>
+                                <span class="mono" style="color:var(--text-primary)">@host.hostname</span>
+                                <span class="status-@host.status.ToLower()" style="font-size:11px;margin-left:8px">
+                                    ● @host.status
+                                </span>
+                            </div>
+                            <span class="risk-score risk-@GetRiskClass(host.riskScore)">
+                                @host.riskScore.ToString("F1")
+                            </span>
+                        </div>
+                        <div class="confidence-bar" style="margin-top:4px">
+                            <div class="confidence-fill @GetRiskClass(host.riskScore)"
+                                 style="width:@(host.riskScore * 10)%"></div>
+                        </div>
+                        <div style="font-size:11px;color:var(--text-muted);margin-top:2px">
+                            @host.alertCount alerts · @host.criticalAlertCount critical
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    <!-- Threat Categories -->
+    <div class="card">
+        <div class="card-header">
+            <div class="card-title">⚠ Active Threat Categories (24h)</div>
+        </div>
+        @if (_data?.threatCategories?.Length > 0)
+        {
+            <div style="display:flex;flex-direction:column;gap:8px">
+                @foreach (var cat in _data.threatCategories)
+                {
+                    var maxCount = _data.threatCategories.Max(c => c.count);
+                    <div>
+                        <div class="flex" style="justify-content:space-between;margin-bottom:4px">
+                            <span style="font-size:13px">@cat.category.Replace("_", " ")</span>
+                            <span class="mono" style="color:var(--accent)">@cat.count</span>
+                        </div>
+                        <div class="confidence-bar">
+                            <div class="confidence-fill confidence-high"
+                                 style="width:@(maxCount > 0 ? (cat.count * 100 / maxCount) : 0)%;background:var(--color-high)"></div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="empty-state">
+                <div class="empty-icon">🛡</div>
+                <div class="empty-title">No Active Threats</div>
+                <div class="empty-desc">No categorized threats detected in the last 24 hours</div>
+            </div>
+        }
+    </div>
+
+    <!-- Collection Health -->
+    <div class="card">
+        <div class="card-header">
+            <div class="card-title">📡 Collection Health</div>
+        </div>
+        @if (_data?.computers != null)
+        {
+            <div class="grid-2">
+                <div style="text-align:center;padding:16px;background:var(--bg-secondary);border-radius:8px">
+                    <div style="font-size:28px;font-weight:700;color:var(--color-success)">@_data.computers.online</div>
+                    <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Active</div>
+                </div>
+                <div style="text-align:center;padding:16px;background:var(--bg-secondary);border-radius:8px">
+                    <div style="font-size:28px;font-weight:700;color:var(--color-critical)">@_data.computers.offline</div>
+                    <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Offline</div>
+                </div>
+            </div>
+
+            <div style="margin-top:16px">
+                <div class="flex" style="justify-content:space-between;margin-bottom:6px">
+                    <span style="font-size:13px;color:var(--text-secondary)">Coverage</span>
+                    <span class="mono" style="color:var(--accent)">@GetCoverage()%</span>
+                </div>
+                <div class="confidence-bar">
+                    <div class="confidence-fill confidence-@(GetCoverage() >= 90 ? "low" : "medium")"
+                         style="width:@GetCoverage()%;@(GetCoverage() >= 90 ? "background:var(--color-success)" : "background:var(--color-warning)")"></div>
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private SocData? _data;
+    private DateTimeOffset _lastUpdate;
+    private bool _autoRefresh = true;
+    private int _countdown = 30;
+    private System.Threading.Timer? _refreshTimer;
+
+    [Inject] NavigationManager Nav { get; set; } = default!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDashboard();
+        _refreshTimer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                if (_autoRefresh)
+                {
+                    _countdown--;
+                    if (_countdown <= 0) { _countdown = 30; await LoadDashboard(); }
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private async Task LoadDashboard()
+    {
+        try
+        {
+            _data = await Http.GetFromJsonAsync<SocData>("/api/dashboard/soc");
+            _lastUpdate = DateTimeOffset.Now;
+        }
+        catch { }
+    }
+
+    private string FormatCount(int n) => n >= 1000 ? $"{n / 1000.0:F1}K" : n.ToString();
+    private string FormatTime(DateTimeOffset? t) => t.HasValue ? t.Value.ToLocalTime().ToString("HH:mm") : "-";
+    private string GetRiskClass(double risk) => risk >= 8 ? "critical" : risk >= 6 ? "high" : risk >= 4 ? "medium" : "low";
+    private int GetCoverage() => _data?.computers?.total > 0
+        ? (int)(_data.computers.online * 100.0 / _data.computers.total)
+        : 0;
+
+    public void Dispose() => _refreshTimer?.Dispose();
+
+    // Data models
+    record SocData(
+        ComputerSummary? computers,
+        AlertSummary? alerts,
+        EventSummary? events,
+        ThreatCategorySummary[]? threatCategories,
+        RecentAlert[]? recentCritical,
+        CriticalEvent[]? recentCriticalEvents,
+        HostRisk[]? topRiskyHosts,
+        DateTimeOffset generatedAt);
+
+    record ComputerSummary(int total, int online, int offline, int highRisk);
+    record AlertSummary(int newAlerts, int criticalAlerts, int highAlerts, int last24h, int lastHour);
+    record EventSummary(int last24h, int lastHour);
+    record ThreatCategorySummary(string category, int count);
+    record RecentAlert(long id, string title, string severity, string host, string category, DateTimeOffset time);
+    record HostRisk(long id, string hostname, double riskScore, string status, int alertCount, int criticalAlertCount);
+    record CriticalEvent(long id, int eventId, DateTimeOffset timeCreated, string? hostname, string severity, string logName, string? providerName, string category, string? mitreTactic, string? subjectUser, string? targetUser);
+}

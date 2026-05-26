@@ -1,0 +1,254 @@
+@page "/settings/users"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "RequireSuperAdmin")]
+@inject HttpClient Http
+
+<PageTitle>User Management - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">User Management</h1>
+        <p class="page-subtitle">Platform accounts · Role assignments · Account status</p>
+    </div>
+    <button class="btn btn-primary" @onclick="OpenCreate">+ Add User</button>
+</div>
+
+<div class="card" style="padding:0">
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+    }
+    else if (!_users.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">👥</div>
+            <div class="empty-title">No Users</div>
+        </div>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>USERNAME</th>
+                    <th>DISPLAY NAME</th>
+                    <th>ROLE</th>
+                    <th>STATUS</th>
+                    <th>LAST LOGIN</th>
+                    <th>CREATED</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var u in _users)
+                {
+                    <tr class="event-row">
+                        <td class="mono" style="font-size:13px">@u.username</td>
+                        <td>@u.displayName</td>
+                        <td>
+                            <span class="role-badge role-@u.role.ToLower()">@u.role</span>
+                        </td>
+                        <td>
+                            @if (u.isLockedOut)
+                            {
+                                <span style="color:var(--accent-critical);font-size:12px">Locked Out</span>
+                            }
+                            else if (!u.isActive)
+                            {
+                                <span style="color:var(--text-muted);font-size:12px">Disabled</span>
+                            }
+                            else if (u.mustChangePassword)
+                            {
+                                <span style="color:var(--accent-warning);font-size:12px">Must Change PW</span>
+                            }
+                            else
+                            {
+                                <span style="color:var(--accent-low);font-size:12px">Active</span>
+                            }
+                        </td>
+                        <td class="mono" style="font-size:12px">@(u.lastLoginAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "Never")</td>
+                        <td class="mono" style="font-size:12px">@u.createdAt.ToLocalTime().ToString("yyyy-MM-dd")</td>
+                        <td>
+                            <div class="flex gap-4">
+                                <button class="btn btn-secondary btn-xs" @onclick="() => OpenEdit(u)">Edit</button>
+                                @if (u.isLockedOut)
+                                {
+                                    <button class="btn btn-secondary btn-xs" @onclick="() => Unlock(u.id)">Unlock</button>
+                                }
+                                @if (u.username != "eventadmin")
+                                {
+                                    <button class="btn btn-secondary btn-xs" @onclick="() => ToggleEnabled(u)">
+                                        @(u.isActive ? "Disable" : "Enable")
+                                    </button>
+                                    <button class="btn btn-secondary btn-xs" @onclick="() => ResetPassword(u.id)">Reset PW</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+<!-- Create/Edit User Modal -->
+@if (_showForm)
+{
+    <div class="modal-overlay" @onclick="CloseForm">
+        <div class="modal" style="max-width:500px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">@(_editingUser == null ? "Add User" : "Edit User")</h3>
+                <button class="modal-close" @onclick="CloseForm">✕</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:14px">
+                <div>
+                    <label class="form-label">Username *</label>
+                    <input class="form-control" @bind="_fUsername" placeholder="jsmith" style="width:100%"
+                           disabled="@(_editingUser != null)" />
+                </div>
+                <div>
+                    <label class="form-label">Display Name</label>
+                    <input class="form-control" @bind="_fDisplayName" placeholder="John Smith" style="width:100%" />
+                </div>
+                <div>
+                    <label class="form-label">Email</label>
+                    <input class="form-control" type="email" @bind="_fEmail" placeholder="jsmith@corp.local" style="width:100%" />
+                </div>
+                <div>
+                    <label class="form-label">Role</label>
+                    <select class="form-control" @bind="_fRole" style="width:100%">
+                        <option value="Viewer">Viewer — Read-only</option>
+                        <option value="Analyst">Analyst — Acknowledge/resolve alerts</option>
+                        <option value="SeniorAnalyst">Senior Analyst — False positive classification</option>
+                        <option value="Admin">Admin — Computer and rule management</option>
+                        <option value="SuperAdmin">Super Admin — Full platform access</option>
+                    </select>
+                </div>
+                @if (_editingUser == null)
+                {
+                    <div>
+                        <label class="form-label">Initial Password *</label>
+                        <input class="form-control" type="password" @bind="_fPassword" style="width:100%" />
+                        <div style="font-size:12px;color:var(--text-muted);margin-top:4px">User will be required to change on first login</div>
+                    </div>
+                }
+                @if (!string.IsNullOrEmpty(_formError))
+                {
+                    <div class="alert-message error">@_formError</div>
+                }
+                @if (!string.IsNullOrEmpty(_formSuccess))
+                {
+                    <div class="alert-message success">@_formSuccess</div>
+                }
+                <div class="flex gap-8">
+                    <button class="btn btn-primary" @onclick="SaveUser" disabled="@_saving">
+                        @if (_saving) { <span>Saving...</span> } else { <span>@(_editingUser == null ? "Create User" : "Save Changes")</span> }
+                    </button>
+                    <button class="btn btn-secondary" @onclick="CloseForm">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Reset Password Modal -->
+@if (_resetUserId.HasValue)
+{
+    <div class="modal-overlay" @onclick="() => _resetUserId = null">
+        <div class="modal" style="max-width:420px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">Reset Password</h3>
+                <button class="modal-close" @onclick="() => _resetUserId = null">✕</button>
+            </div>
+            <div style="margin-bottom:16px">
+                <label class="form-label">New Password</label>
+                <input class="form-control" type="password" @bind="_newPassword" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">User will be required to change on next login</div>
+            </div>
+            @if (!string.IsNullOrEmpty(_resetError))
+            {
+                <div class="alert-message error" style="margin-bottom:12px">@_resetError</div>
+            }
+            <div class="flex gap-8">
+                <button class="btn btn-primary" @onclick="DoResetPassword">Reset Password</button>
+                <button class="btn btn-secondary" @onclick="() => _resetUserId = null">Cancel</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<UserDto> _users = new();
+    private UserDto? _editingUser;
+    private bool _loading = true, _showForm = false, _saving = false;
+    private string _fUsername = "", _fDisplayName = "", _fEmail = "", _fRole = "Analyst", _fPassword = "";
+    private string _formError = "", _formSuccess = "";
+    private long? _resetUserId;
+    private string _newPassword = "", _resetError = "";
+
+    protected override async Task OnInitializedAsync() => await LoadUsers();
+
+    private async Task LoadUsers()
+    {
+        _loading = true; StateHasChanged();
+        try { _users = await Http.GetFromJsonAsync<List<UserDto>>("/api/users") ?? new(); }
+        finally { _loading = false; }
+    }
+
+    private void OpenCreate()
+    {
+        _editingUser = null; _fUsername = _fDisplayName = _fEmail = _fPassword = _formError = _formSuccess = "";
+        _fRole = "Analyst"; _showForm = true;
+    }
+
+    private void OpenEdit(UserDto u)
+    {
+        _editingUser = u; _fUsername = u.username; _fDisplayName = u.displayName ?? ""; _fEmail = u.email ?? "";
+        _fRole = u.role; _formError = _formSuccess = ""; _showForm = true;
+    }
+
+    private void CloseForm() { _showForm = false; _editingUser = null; }
+
+    private async Task SaveUser()
+    {
+        if (_editingUser == null && (string.IsNullOrWhiteSpace(_fUsername) || string.IsNullOrWhiteSpace(_fPassword)))
+        { _formError = "Username and password are required."; return; }
+        _saving = true; _formError = _formSuccess = "";
+        try
+        {
+            HttpResponseMessage resp;
+            if (_editingUser == null)
+                resp = await Http.PostAsJsonAsync("/api/users", new { username = _fUsername, displayName = _fDisplayName, email = _fEmail, role = _fRole, password = _fPassword });
+            else
+                resp = await Http.PutAsJsonAsync($"/api/users/{_editingUser.id}", new { displayName = _fDisplayName, email = _fEmail, role = _fRole });
+
+            if (resp.IsSuccessStatusCode) { _showForm = false; await LoadUsers(); }
+            else _formError = "Failed to save user.";
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task Unlock(long id)
+    {
+        await Http.PostAsync($"/api/users/{id}/unlock", null);
+        await LoadUsers();
+    }
+
+    private async Task ToggleEnabled(UserDto u)
+    {
+        await Http.PostAsync($"/api/users/{u.id}/{(u.isActive ? "disable" : "enable")}", null);
+        await LoadUsers();
+    }
+
+    private void ResetPassword(long id) { _resetUserId = id; _newPassword = _resetError = ""; }
+
+    private async Task DoResetPassword()
+    {
+        if (string.IsNullOrWhiteSpace(_newPassword)) { _resetError = "Password is required."; return; }
+        var resp = await Http.PostAsJsonAsync($"/api/users/{_resetUserId}/reset-password", new { newPassword = _newPassword });
+        if (resp.IsSuccessStatusCode) { _resetUserId = null; await LoadUsers(); }
+        else _resetError = "Failed to reset password.";
+    }
+
+    record UserDto(long id, string username, string? displayName, string? email, string role,
+        bool isActive, bool isLockedOut, bool mustChangePassword, DateTimeOffset? lastLoginAt, DateTimeOffset createdAt);
+}

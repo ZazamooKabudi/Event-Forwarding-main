@@ -1,0 +1,203 @@
+@inherits LayoutComponentBase
+@using WEF.Server.Services
+@using WEF.Server.Components
+@inject ThemeService ThemeService
+@inject NavigationManager Nav
+@inject AuthenticationStateProvider AuthState
+@inject IJSRuntime JS
+
+<div class="app-shell @ThemeService.ThemeClass" data-accent="@ThemeService.AccentColor">
+    <!-- Sidebar Navigation -->
+    <nav class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <div class="brand">
+                <div class="brand-icon">
+                    <svg viewBox="0 0 40 40" fill="none">
+                        <circle cx="20" cy="20" r="18" stroke="var(--accent)" stroke-width="2" opacity="0.5"/>
+                        <path d="M20 8 L32 14 L32 26 L20 32 L8 26 L8 14 Z" stroke="var(--accent)" stroke-width="2" fill="none"/>
+                        <path d="M20 14 L26 17 L26 23 L20 26 L14 23 L14 17 Z" fill="var(--accent)" opacity="0.3"/>
+                        <circle cx="20" cy="20" r="3" fill="var(--accent)"/>
+                    </svg>
+                </div>
+                <div class="brand-text">
+                    <span class="brand-name">Event Forwarding</span>
+                    <span class="brand-sub">Monitor</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="sidebar-status">
+            <div class="status-dot @_engineStatus"></div>
+            <span>@_engineStatusText</span>
+        </div>
+
+        <div class="sidebar-nav">
+            <div class="nav-section">
+                <div class="nav-section-label">OPERATIONS</div>
+                <NavLink href="/" class="nav-item" Match="NavLinkMatch.All">
+                    <span class="nav-icon">◈</span>
+                    <span>SOC Dashboard</span>
+                </NavLink>
+                <NavLink href="/dashboards/threat" class="nav-item">
+                    <span class="nav-icon">⚡</span>
+                    <span>Threat Intelligence</span>
+                    @if (_criticalAlerts > 0)
+                    {
+                        <span class="badge badge-critical">@_criticalAlerts</span>
+                    }
+                </NavLink>
+                <NavLink href="/alerts" class="nav-item">
+                    <span class="nav-icon">🔔</span>
+                    <span>Alerts</span>
+                    @if (_newAlerts > 0)
+                    {
+                        <span class="badge badge-high">@_newAlerts</span>
+                    }
+                </NavLink>
+            </div>
+
+            <div class="nav-section">
+                <div class="nav-section-label">INVESTIGATION</div>
+                <NavLink href="/events" class="nav-item">
+                    <span class="nav-icon">📋</span>
+                    <span>Event Explorer</span>
+                </NavLink>
+            </div>
+
+            <div class="nav-section">
+                <div class="nav-section-label">DASHBOARDS</div>
+                <NavLink href="/dashboards/infrastructure" class="nav-item">
+                    <span class="nav-icon">🖧</span>
+                    <span>Infrastructure</span>
+                </NavLink>
+                <NavLink href="/dashboards/user-activity" class="nav-item">
+                    <span class="nav-icon">👤</span>
+                    <span>User Activity</span>
+                </NavLink>
+                <NavLink href="/dashboards/powershell" class="nav-item">
+                    <span class="nav-icon">⚙</span>
+                    <span>PowerShell Activity</span>
+                </NavLink>
+                <NavLink href="/dashboards/defender" class="nav-item">
+                    <span class="nav-icon">🛡</span>
+                    <span>Defender Alerts</span>
+                </NavLink>
+                <NavLink href="/dashboards/risk-heatmap" class="nav-item">
+                    <span class="nav-icon">◉</span>
+                    <span>Risk Heatmap</span>
+                </NavLink>
+            </div>
+
+            <div class="nav-section">
+                <div class="nav-section-label">MANAGEMENT</div>
+                <NavLink href="/computers" class="nav-item">
+                    <span class="nav-icon">🖥</span>
+                    <span>Computer Inventory</span>
+                </NavLink>
+                <NavLink href="/settings/ip-ranges" class="nav-item">
+                    <span class="nav-icon">🌐</span>
+                    <span>IP Ranges</span>
+                </NavLink>
+                <NavLink href="/settings/event-rules" class="nav-item">
+                    <span class="nav-icon">📋</span>
+                    <span>Event Rules</span>
+                </NavLink>
+            </div>
+
+            <div class="nav-section">
+                <div class="nav-section-label">ADMINISTRATION</div>
+                <NavLink href="/settings" class="nav-item">
+                    <span class="nav-icon">⚙</span>
+                    <span>Settings</span>
+                </NavLink>
+                <NavLink href="/settings/users" class="nav-item">
+                    <span class="nav-icon">👥</span>
+                    <span>Users</span>
+                </NavLink>
+                <NavLink href="/settings/audit-logs" class="nav-item">
+                    <span class="nav-icon">📜</span>
+                    <span>Audit Logs</span>
+                </NavLink>
+            </div>
+        </div>
+
+        <div class="sidebar-footer">
+            <button class="theme-toggle" @onclick="ToggleTheme" title="Toggle theme">
+                @(ThemeService.IsDark ? "☀" : "🌙")
+            </button>
+            <button class="logout-btn" @onclick="Logout">⏻ Logout</button>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-content">
+        <header class="topbar">
+            <button class="sidebar-toggle" @onclick="ToggleSidebar">☰</button>
+            <div class="topbar-title">@_pageTitle</div>
+            <div class="topbar-actions">
+                <div class="connection-indicator @(_isConnected ? "connected" : "disconnected")">
+                    <span class="indicator-dot"></span>
+                    @(_isConnected ? "Live" : "Disconnected")
+                </div>
+                <button @onclick="() => _helpOpen = true" title="System Guide / מדריך המערכת"
+                        style="background:transparent;border:1px solid var(--border);border-radius:50%;width:32px;height:32px;cursor:pointer;font-size:16px;color:var(--text-secondary);display:flex;align-items:center;justify-content:center;flex-shrink:0">
+                    ?
+                </button>
+                <div class="user-info">
+                    <span class="user-avatar">@_userInitial</span>
+                    <span class="username">@_username</span>
+                    <span class="user-role">@_userRole</span>
+                </div>
+            </div>
+        </header>
+
+        <div class="page-content">
+            @Body
+        </div>
+    </main>
+</div>
+
+<HelpPanel IsOpen="@_helpOpen" OnClose="EventCallback.Factory.Create(this, () => _helpOpen = false)" />
+
+@code {
+    private bool _sidebarCollapsed;
+    private bool _helpOpen;
+    private bool _isConnected = true;
+    private int _newAlerts;
+    private int _criticalAlerts;
+    private string _pageTitle = "Dashboard";
+    private string _username = string.Empty;
+    private string _userInitial = "?";
+    private string _userRole = string.Empty;
+    private string _engineStatus = "active";
+    private string _engineStatusText = "Collection Active";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthState.GetAuthenticationStateAsync();
+        var user = authState.User;
+        _username = user.Identity?.Name ?? string.Empty;
+        _userInitial = _username.Length > 0 ? _username[0].ToString().ToUpper() : "?";
+        _userRole = user.FindFirst("role")?.Value ?? string.Empty;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            // Sync the current server-side theme state to the HTML data-theme attribute
+            await JS.InvokeVoidAsync("WEFTheme.apply", ThemeService.Theme, ThemeService.AccentColor);
+        }
+    }
+
+    private void ToggleSidebar() => _sidebarCollapsed = !_sidebarCollapsed;
+
+    private async Task ToggleTheme()
+    {
+        ThemeService.ToggleTheme();
+        await JS.InvokeVoidAsync("WEFTheme.apply", ThemeService.Theme, ThemeService.AccentColor);
+        StateHasChanged();
+    }
+
+    private void Logout() => Nav.NavigateTo("/login?logout=true", true);
+}

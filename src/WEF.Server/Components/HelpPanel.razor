@@ -1,0 +1,455 @@
+@if (IsOpen)
+{
+    <div class="modal-overlay" @onclick="Close" style="z-index:1100">
+        <div class="modal" style="max-width:860px;max-height:90vh;overflow:hidden;display:flex;flex-direction:column;padding:0" @onclick:stopPropagation>
+
+            <!-- Header -->
+            <div class="modal-header" style="flex-shrink:0;padding:18px 24px;border-bottom:1px solid var(--border)">
+                <h3 class="modal-title" style="display:flex;align-items:center;gap:10px;margin:0">
+                    <span style="font-size:20px">❓</span>
+                    <span>@(_lang == "he" ? "מדריך המערכת – Event Forwarding Monitor" : "System Guide – Event Forwarding Monitor")</span>
+                </h3>
+                <div style="display:flex;align-items:center;gap:10px">
+                    <div style="display:flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;font-size:12px">
+                        <button style="padding:5px 16px;background:@(_lang=="he"?"var(--accent)":"transparent");color:@(_lang=="he"?"#000":"var(--text-secondary)");border:none;cursor:pointer;font-weight:@(_lang=="he"?"700":"400");transition:all .15s"
+                                @onclick='() => _lang = "he"'>עברית</button>
+                        <button style="padding:5px 16px;background:@(_lang=="en"?"var(--accent)":"transparent");color:@(_lang=="en"?"#000":"var(--text-secondary)");border:none;cursor:pointer;font-weight:@(_lang=="en"?"700":"400");transition:all .15s"
+                                @onclick='() => _lang = "en"'>English</button>
+                    </div>
+                    <button class="modal-close" @onclick="Close">✕</button>
+                </div>
+            </div>
+
+            <!-- Table of contents -->
+            <div style="flex-shrink:0;padding:10px 24px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:6px;background:var(--bg-primary)">
+                @{ var sections = _lang == "he" ? _sectionsHe : _sectionsEn; }
+                @for (int i = 0; i < sections.Length; i++)
+                {
+                    var idx = i;
+                    <button @onclick="() => ScrollTo(idx)"
+                            style="background:var(--bg-input);border:1px solid var(--border);border-radius:4px;padding:3px 10px;font-size:11px;color:var(--text-secondary);cursor:pointer;white-space:nowrap">
+                        @sections[idx].icon @sections[idx].title
+                    </button>
+                }
+            </div>
+
+            <!-- Scrollable body -->
+            <div id="help-scroll" style="overflow-y:auto;padding:20px 28px 32px;flex:1;scroll-behavior:smooth" dir="@(_lang=="he"?"rtl":"ltr")">
+
+                @if (_lang == "he")
+                {
+                    <p style="font-size:13px;color:var(--text-muted);margin:0 0 24px;line-height:1.75;padding:12px 16px;background:rgba(0,212,255,0.05);border-radius:8px;border:1px solid rgba(0,212,255,0.15)">
+                        Event Forwarding Monitor היא פלטפורמת ניטור אבטחה המאספת, מנתחת ומתריעה על אירועי Windows מתחנות קצה מרוחקות בזמן אמת.
+                        כל האיסוף מתבצע ב-WMI ישירות מהרשת הארגונית — ללא צורך ב-Agent מותקן בתחנה.
+                    </p>
+                }
+                else
+                {
+                    <p style="font-size:13px;color:var(--text-muted);margin:0 0 24px;line-height:1.75;padding:12px 16px;background:rgba(0,212,255,0.05);border-radius:8px;border:1px solid rgba(0,212,255,0.15)">
+                        Event Forwarding Monitor is a security monitoring platform that collects, analyzes and alerts on Windows events from remote endpoints in real time.
+                        All collection is performed over WMI directly from the corporate network — no agent is required on any endpoint.
+                    </p>
+                }
+
+                @for (int i = 0; i < sections.Length; i++)
+                {
+                    var s = sections[i];
+                    var anchorId = $"help-section-{i}";
+                    <div id="@anchorId" style="margin-bottom:24px;border:1px solid var(--border);border-radius:10px;overflow:hidden">
+                        <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--bg-input);border-bottom:1px solid var(--border)">
+                            <span style="font-size:20px;line-height:1">@s.icon</span>
+                            <h4 style="margin:0;font-size:14px;font-weight:700;color:var(--accent)">@s.title</h4>
+                        </div>
+                        <div style="padding:14px 16px;font-size:13px;color:var(--text-secondary);line-height:1.8">
+                            @((MarkupString)s.body)
+                        </div>
+                    </div>
+                }
+
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    private string _lang = "he";
+    private async Task Close() => await OnClose.InvokeAsync();
+
+    private async Task ScrollTo(int index)
+    {
+        await JS.InvokeVoidAsync("eval",
+            $"document.getElementById('help-section-{index}')?.scrollIntoView({{behavior:'smooth',block:'start'}})");
+    }
+
+    record Section(string icon, string title, string body);
+
+    // ══════════════════════════════════════════
+    //  HEBREW SECTIONS
+    // ══════════════════════════════════════════
+    private readonly Section[] _sectionsHe =
+    [
+        new("◈", "מרכז פעולות אבטחה – SOC Dashboard",
+            "מסך הבית של המערכת. מציג בזמן אמת תמונת מצב כוללת של הסביבה:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>כמות מחשבים מנוהלים ומצבם (אונליין / אופליין)</li>" +
+            "<li>התראות קריטיות ופתוחות</li>" +
+            "<li>אירועי אבטחה ב-24 השעות האחרונות</li>" +
+            "<li>מחשבים בסיכון גבוה</li>" +
+            "<li>פיזור כלל האיומים לפי קטגוריה</li>" +
+            "</ul>" +
+            "<br>מיועד לצוות SOC לקבלת החלטות מהירות – כל חריגה מרמת הבסיס ניכרת מיד. הנתונים מתרעננים אוטומטית כל 30 שניות."),
+
+        new("⚡", "מודיעין איומים – Threat Intelligence",
+            "מציג ניתוח מעמיק של האיומים הפעילים בארגון לפי מסגרת <strong>MITRE ATT&amp;CK</strong>:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>ספירת איומים קריטיים וגבוהים</li>" +
+            "<li>שרשראות תקיפה – Correlated Alerts</li>" +
+            "<li>מחשבים מודרים (ציון סיכון ≥ 8)</li>" +
+            "<li>כתובות IP תוקפניות ייחודיות</li>" +
+            "<li>פיזור לפי טקטיקות MITRE: Initial Access / Execution / Persistence / ...</li>" +
+            "<li>מחשבי מטרה עם הכי הרבה התראות</li>" +
+            "<li>10 כתובות IP עם הכי הרבה ניסיונות Brute Force</li>" +
+            "</ul>" +
+            "<br>מאפשר לזהות קמפיינים תקיפה מתמשכים ולמפות את נתיב התוקף ברשת הארגונית."),
+
+        new("🔔", "התראות – Alerts",
+            "מרכז ניהול כל ההתראות שנוצרו על בסיס חוקי הזיהוי. כל התראה כוללת:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>שם, חומרה (קריטי / גבוה / בינוני / נמוך), שם המחשב שממנו הגיעה</li>" +
+            "<li>קטגוריית איום ושיוך ל-MITRE ATT&amp;CK</li>" +
+            "<li>סטטוס: חדש / בטיפול / בחקירה / נסגר / חיובי שקר</li>" +
+            "</ul>" +
+            "<br><strong>פעולות אפשריות:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>אישור קבלה (Acknowledge)</li>" +
+            "<li>סגירה עם הערת חקירה</li>" +
+            "<li>סימון כחיובי שקר</li>" +
+            "<li>הוספת תגובות לשיתוף ידע בין האנליסטים</li>" +
+            "</ul>" +
+            "<br>ניתן לסנן לפי חומרה, קטגוריה, סטטוס ומשויך. כפתורי הפעולה מופיעים ישירות בשורה. מרענן אוטומטית כל 30 שניות."),
+
+        new("📋", "חוקר אירועים – Event Explorer",
+            "גישה ישירה לכל אירועי Windows שנאספו מהתחנות המנוהלות." +
+            "<br><br><strong>אפשרויות סינון וחיפוש:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>משתמש, כתובת IP, שם תהליך, שורת פקודה</li>" +
+            "<li>זהות MITRE, חומרה, Event ID, טווח זמן</li>" +
+            "</ul>" +
+            "<br><strong>כל שורה מציגה:</strong> שעה, Event ID, שם תחנה, חומרה, משתמש מקור ויעד, כתובת IP, שם תהליך, טכניקת MITRE וציון AI." +
+            "<br><br>לחיצה על שורה פותחת חלון פרטים עם ניתוח AI, שורת פקודה מלאה, Raw XML וקישור למחשב." +
+            "<br><br><strong>Pull Events (6h):</strong> מבצע איסוף ידני מיידי מכל התחנות הפעילות לפי ה-Event IDs המוגדרים בחוקי האירועים, עבור 6 השעות האחרונות. מנגנון deduplication על בסיס RecordId מונע כפילויות." +
+            "<br>האיסוף האוטומטי פועל כל 30 שניות ומושך את 5 הדקות האחרונות בלבד. מרענן אוטומטית כל 30 שניות."),
+
+        new("🖧", "תשתית – Infrastructure",
+            "מבט כולל על מצב כל התחנות המנוהלות:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>סה\"כ תחנות, אונליין / אופליין</li>" +
+            "<li>כמות פעילות איסוף ושגיאות</li>" +
+            "<li>ממוצע זמן תגובה לפינג</li>" +
+            "<li>זמינות WMI ו-WinRM</li>" +
+            "<li>חלוקת מערכות הפעלה</li>" +
+            "</ul>" +
+            "<br>טבלת תחנות אופליין מציגה: שם תחנה, מתי נראתה לאחרונה, ומספר כשלונות רצופים. " +
+            "מרענן אוטומטית כל 30 שניות."),
+
+        new("👤", "פעילות משתמשים – User Activity",
+            "ניתוח מעמיק של פעילות הכניסה ברשת:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li><strong>4624</strong> – כניסות מוצלחות</li>" +
+            "<li><strong>4625</strong> – כישלונות כניסה</li>" +
+            "<li><strong>4672</strong> – כניסות עם הרשאות מורמות</li>" +
+            "<li><strong>4740</strong> – נעילות חשבון</li>" +
+            "<li>משתמשים פעילים ייחודיים ושינויי חשבון</li>" +
+            "</ul>" +
+            "<br>טבלת משתמשים עם הכי הרבה כישלונות: שם משתמש, מספר ניסיונות, כמות תחנות מותקפות, מועד אחרון." +
+            "<br>טבלת כתובות IP עם הכי הרבה ניסיונות כישלון – לזיהוי Brute Force ממקורות חיצוניים." +
+            "<br><br>ניתן לשנות טווח הזמן: 24h / 48h / 7 ימים."),
+
+        new("⚙", "פעילות PowerShell",
+            "מנטר ביצוע סקריפטים ופקודות PowerShell ברחבי הרשת." +
+            "<br><br><strong>Event IDs שנאספים:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><strong>4103</strong> – Module Logging</li>" +
+            "<li><strong>4104</strong> – Script Block Logging (תוכן הסקריפט המלא)</li>" +
+            "<li><strong>400 / 403</strong> – Engine Started / Stopped</li>" +
+            "</ul>" +
+            "<br><strong>דרישה:</strong> Script Block Logging חייב להיות מופעל ב-GPO על מחשבי היעד:" +
+            "<br><code style='font-size:11px;background:var(--bg-input);padding:2px 6px;border-radius:3px'>Computer Configuration → Admin Templates → Windows Components → Windows PowerShell → Turn on Script Block Logging</code>" +
+            "<br><br>חיוני לגילוי <strong>Living-off-the-Land (LOLBin)</strong> – שימוש ב-PowerShell לביצוע תקיפה תוך ניצול כלים לגיטימיים."),
+
+        new("🛡", "Windows Defender",
+            "מרכז ניהול הגנת Endpoint. שולף נתונים ישירות מ-Windows Defender דרך WMI." +
+            "<br><br><strong>אירועים שנאספים:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><strong>1116</strong> – זיהוי תוכנה זדונית (Malware Detection)</li>" +
+            "<li><strong>1117</strong> – תיקון / הסרה (Remediation)</li>" +
+            "<li><strong>5001 / 5004 / 5010 / 5012</strong> – השבתת הגנה בזמן אמת</li>" +
+            "</ul>" +
+            "<br>בכל 'משיכת אירועים' מבוצעות שאילתות WMI ישירות:" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>MSFT_MpThreatDetection</code> – זיהויים פעילים</li>" +
+            "<li><code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>MSFT_MpThreat</code> – שמות האיומים המדויקים</li>" +
+            "<li><code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>MSFT_MpComputerStatus</code> – האם הגנה בזמן אמת פעילה</li>" +
+            "</ul>"),
+
+        new("◉", "מפת סיכונים – Risk Heatmap",
+            "ויזואליזציה גרפית של פיזור הסיכון בארגון." +
+            "<br><br>כל תא מייצג מחשב / OU / דומיין ומוצג בצבע לפי ציון הסיכון:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li style='color:var(--accent-critical)'><strong>אדום (≥80)</strong> – קריטי</li>" +
+            "<li style='color:var(--accent-warning)'><strong>כתום (60–79)</strong> – גבוה</li>" +
+            "<li style='color:#f0c040'><strong>צהוב (40–59)</strong> – בינוני</li>" +
+            "<li style='color:var(--accent-low)'><strong>ירוק (&lt;40)</strong> – נמוך</li>" +
+            "</ul>" +
+            "<br>לחיצה על תא מציגה פירוט: ציון, מספר התראות, אירועים ב-24h, סטטוס. " +
+            "ניתן לקבץ לפי תחנה / OU / דומיין. מרענן אוטומטית כל 30 שניות."),
+
+        new("🖥", "מלאי מחשבים – Computer Inventory",
+            "רשימת כל המחשבים המנוהלים. עבור כל תחנה:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>שם, דומיין, IP, מערכת הפעלה, מצב, ציון סיכון</li>" +
+            "<li>מצב WMI / WinRM, מועד איסוף אחרון, מספר שגיאות רצופות</li>" +
+            "</ul>" +
+            "<br><strong>פעולות:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>הוספה ידנית, עריכת פרמטרי תחנה</li>" +
+            "<li>קביעת מרווח סקירה מותאם</li>" +
+            "<li>השהיה, הפעלה, מחיקה</li>" +
+            "<li><strong>Collect Now</strong> – איסוף ידני מיידי מהתחנה הנבחרת</li>" +
+            "</ul>" +
+            "<br>ניתן לבחור מספר מחשבים לפעולה מרוכזת. מרענן אוטומטית כל 30 שניות."),
+
+        new("🌐", "טווחי IP – IP Ranges",
+            "הגדרת טווחי כתובות לסריקה אוטומטית וגילוי תחנות חדשות." +
+            "<br><br><strong>פורמטים נתמכים:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>כתובת בודדת: <code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>10.0.0.5</code></li>" +
+            "<li>CIDR: <code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>192.168.1.0/24</code></li>" +
+            "<li>טווח: <code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>10.0.0.1–10.0.0.254</code></li>" +
+            "</ul>" +
+            "<br>הסריקה בודקת: Ping, זמינות WMI (port 135 + DCOM), זמינות WinRM (port 5985/5986). " +
+            "תחנות שנמצאות נוספות למלאי עם מצב 'מנוהל = לא' ומחכות לאישור."),
+
+        new("📋", "חוקי אירועים – Event Rules",
+            "הגדרת אילו Event IDs ייאספו ממחשבים מנוהלים. כל חוק כולל:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Event ID, שם תיאורי, מקור יומן</li>" +
+            "<li>חומרה, קטגוריית איום, שיוך MITRE, ציון סיכון (0–10)</li>" +
+            "<li>דגל 'מפיק התראה'</li>" +
+            "</ul>" +
+            "<br><strong>חוקים מובנים (built-in):</strong> 4624, 4625, 4648, 4672, 4688, 4689, 4720, 4726, 4740, 4104, 1116, 1117 ועוד." +
+            "<br><br>ניתן להוסיף חוקים מותאמים, לערוך כל חוק ולהפעיל / להשבית ללא הפעלה מחדש של השרת."),
+
+        new("⚙", "הגדרות מערכת – Settings",
+            "תצורת תפעול המערכת המשפיעה על כל הניטור:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li><strong>איסוף:</strong> מרווח סקירה (שניות), מקסימום פינגים מקביליים, timeout לשאילתת WMI</li>" +
+            "<li><strong>שמירת נתונים:</strong> ימים לשמירת אירועים, התראות, יומן ביקורת</li>" +
+            "<li><strong>אבטחה:</strong> ניסיונות כניסה לנעילת חשבון, משך נעילה, תוקף JWT</li>" +
+            "<li><strong>ספי התראה:</strong> Brute Force (מספר כישלונות / חלון זמן), Password Spray</li>" +
+            "<li><strong>Defender:</strong> ימי היסטוריה לשליפה בהפעלת שרת</li>" +
+            "</ul>" +
+            "<br>שינויים נכנסים לתוקף מיידית ללא הפעלה מחדש."),
+
+        new("👥", "ניהול משתמשים – Users",
+            "ניהול חשבונות הגישה למערכת." +
+            "<br><br><strong>תפקידים:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><strong>Viewer</strong> – קריאה בלבד</li>" +
+            "<li><strong>Analyst</strong> – טיפול בהתראות</li>" +
+            "<li><strong>Senior Analyst</strong> – פעולות מתקדמות</li>" +
+            "<li><strong>Admin</strong> – ניהול תצורה</li>" +
+            "<li><strong>SuperAdmin</strong> – גישה מלאה</li>" +
+            "</ul>" +
+            "<br>עבור כל משתמש: שם, תפקיד, מצב (פעיל / מנועה), כניסה אחרונה, חובת שינוי סיסמה." +
+            "<br>המשתמש המובנה <strong>eventadmin</strong> הוא SuperAdmin ואינו ניתן למחיקה."),
+    ];
+
+    // ══════════════════════════════════════════
+    //  ENGLISH SECTIONS
+    // ══════════════════════════════════════════
+    private readonly Section[] _sectionsEn =
+    [
+        new("◈", "SOC Dashboard",
+            "The platform home screen. Displays a real-time operational picture of the environment:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Managed computer count and status (online / offline)</li>" +
+            "<li>Open and critical alert counts</li>" +
+            "<li>Security events in the last 24 hours</li>" +
+            "<li>High-risk computers</li>" +
+            "<li>Event distribution by threat category</li>" +
+            "</ul>" +
+            "<br>Designed for SOC teams to make fast decisions — any deviation from the baseline is immediately visible. Data auto-refreshes every 30 seconds."),
+
+        new("⚡", "Threat Intelligence",
+            "Deep analysis of active threats mapped to the <strong>MITRE ATT&amp;CK</strong> framework:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Critical and high alert counts</li>" +
+            "<li>Correlated attack chains</li>" +
+            "<li>Compromised hosts (risk score ≥ 8)</li>" +
+            "<li>Unique attacker IP addresses</li>" +
+            "<li>Distribution by MITRE tactic: Initial Access / Execution / Persistence / ...</li>" +
+            "<li>Top targeted machines by alert count</li>" +
+            "<li>Top 10 IPs performing brute-force attempts</li>" +
+            "</ul>" +
+            "<br>Enables detection of ongoing attack campaigns and mapping of the attacker's path through the network."),
+
+        new("🔔", "Alerts",
+            "Central management for all alerts generated by detection rules. Each alert includes:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Title, severity (Critical / High / Medium / Low), source computer</li>" +
+            "<li>Threat category and MITRE ATT&amp;CK mapping</li>" +
+            "<li>Status: New / Acknowledged / Investigating / Resolved / False Positive</li>" +
+            "</ul>" +
+            "<br><strong>Available actions:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>Acknowledge receipt</li>" +
+            "<li>Close with investigation notes</li>" +
+            "<li>Mark as false positive</li>" +
+            "<li>Add analyst comments for knowledge sharing</li>" +
+            "</ul>" +
+            "<br>Filterable by severity, category, status and assignee. Action buttons appear inline in each row. Auto-refreshes every 30 seconds."),
+
+        new("📋", "Event Explorer",
+            "Direct access to every Windows event collected from managed endpoints." +
+            "<br><br><strong>Filter and search options:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>User, IP address, process name, command line</li>" +
+            "<li>MITRE technique, severity, Event ID, time range</li>" +
+            "</ul>" +
+            "<br><strong>Each row shows:</strong> time, Event ID, hostname, severity, subject/target user, IP, process, MITRE technique and AI confidence score." +
+            "<br><br>Click any row for a full detail panel: AI analysis, full command line, raw XML and a link to the computer record." +
+            "<br><br><strong>Pull Events (6h):</strong> triggers immediate on-demand collection from all active endpoints using configured Event IDs for the last 6 hours. Deduplication by RecordId prevents duplicate storage." +
+            "<br>Automatic background collection runs every 30 seconds and pulls only the last 5 minutes. Auto-refreshes every 30 seconds."),
+
+        new("🖧", "Infrastructure",
+            "Bird's-eye view of all managed endpoints:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Total systems, online / offline counts</li>" +
+            "<li>Active collection count and collection errors</li>" +
+            "<li>Average ping latency</li>" +
+            "<li>WMI and WinRM availability</li>" +
+            "<li>OS distribution chart</li>" +
+            "</ul>" +
+            "<br>The offline systems table shows hostname, last-seen time and consecutive failure count. " +
+            "Auto-refreshes every 30 seconds. Quickly identifies endpoints with collection gaps."),
+
+        new("👤", "User Activity",
+            "Deep analysis of authentication activity across the network:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li><strong>4624</strong> – Successful logons</li>" +
+            "<li><strong>4625</strong> – Failed logon attempts</li>" +
+            "<li><strong>4672</strong> – Privileged logons (Admin)</li>" +
+            "<li><strong>4740</strong> – Account lockouts</li>" +
+            "<li>Unique active users and account changes</li>" +
+            "</ul>" +
+            "<br>Top-failing-users table: username, attempt count, number of targeted hosts, last attempt time." +
+            "<br>Top-failing-IPs table: identifies brute-force sources from external addresses." +
+            "<br><br>Time range selector: 24 h / 48 h / 7 days."),
+
+        new("⚙", "PowerShell Activity",
+            "Monitors PowerShell script and command execution across the network." +
+            "<br><br><strong>Event IDs collected:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><strong>4103</strong> – Module Logging</li>" +
+            "<li><strong>4104</strong> – Script Block Logging (full script content)</li>" +
+            "<li><strong>400 / 403</strong> – Engine Started / Stopped</li>" +
+            "</ul>" +
+            "<br><strong>Requirement:</strong> Script Block Logging must be enabled via GPO on target machines:" +
+            "<br><code style='font-size:11px;background:var(--bg-input);padding:2px 6px;border-radius:3px'>Computer Configuration → Admin Templates → Windows Components → Windows PowerShell → Turn on Script Block Logging</code>" +
+            "<br><br>Critical for detecting <strong>Living-off-the-Land (LOLBin)</strong> attacks where adversaries abuse built-in Windows tools to evade detection."),
+
+        new("🛡", "Windows Defender",
+            "Endpoint protection management centre. Data is pulled directly from Windows Defender on remote machines via WMI — no agent required." +
+            "<br><br><strong>Events collected:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><strong>1116</strong> – Malware detection</li>" +
+            "<li><strong>1117</strong> – Remediation / removal</li>" +
+            "<li><strong>5001 / 5004 / 5010 / 5012</strong> – Real-time protection disabled</li>" +
+            "</ul>" +
+            "<br>Every Pull Events operation executes direct WMI queries:" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>MSFT_MpThreatDetection</code> – active detections</li>" +
+            "<li><code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>MSFT_MpThreat</code> – full threat names</li>" +
+            "<li><code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>MSFT_MpComputerStatus</code> – real-time protection status per host</li>" +
+            "</ul>"),
+
+        new("◉", "Risk Heatmap",
+            "Graphical visualisation of risk distribution across the environment." +
+            "<br><br>Each tile represents a computer / OU / domain coloured by risk score:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li style='color:var(--accent-critical)'><strong>Red (≥ 80)</strong> – Critical</li>" +
+            "<li style='color:var(--accent-warning)'><strong>Orange (60–79)</strong> – High</li>" +
+            "<li style='color:#f0c040'><strong>Yellow (40–59)</strong> – Medium</li>" +
+            "<li style='color:var(--accent-low)'><strong>Green (&lt; 40)</strong> – Low</li>" +
+            "</ul>" +
+            "<br>Click a tile for detail: risk score, alert count, 24 h events, status. " +
+            "Group by host, OU or domain. Auto-refreshes every 30 seconds."),
+
+        new("🖥", "Computer Inventory",
+            "Full list of all managed endpoints. Per computer:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Hostname, domain, IP, OS, status, risk score</li>" +
+            "<li>WMI / WinRM availability, last collection time, consecutive failure count</li>" +
+            "</ul>" +
+            "<br><strong>Actions:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>Manual add, edit parameters</li>" +
+            "<li>Set custom polling interval</li>" +
+            "<li>Pause / resume / delete</li>" +
+            "<li><strong>Collect Now</strong> – immediate on-demand collection from a specific machine</li>" +
+            "</ul>" +
+            "<br>Multi-select supported for bulk operations. Auto-refreshes every 30 seconds."),
+
+        new("🌐", "IP Ranges",
+            "Define address ranges for automated discovery of new endpoints." +
+            "<br><br><strong>Supported formats:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li>Single IP: <code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>10.0.0.5</code></li>" +
+            "<li>CIDR: <code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>192.168.1.0/24</code></li>" +
+            "<li>Range: <code style='font-size:11px;background:var(--bg-input);padding:2px 4px;border-radius:3px'>10.0.0.1–10.0.0.254</code></li>" +
+            "</ul>" +
+            "<br>The scanner checks: ping, WMI availability (port 135 + DCOM) and WinRM (ports 5985/5986). " +
+            "Discovered hosts are added to inventory with 'Managed = No' status, awaiting approval. " +
+            "Configure the scan interval (minutes) and toggle auto-scan on/off."),
+
+        new("📋", "Event Rules",
+            "Defines which Windows Event IDs are collected from managed endpoints. Each rule specifies:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li>Event ID, descriptive name, log source</li>" +
+            "<li>Severity, threat category, MITRE mapping, risk score (0–10)</li>" +
+            "<li>Generates alert flag</li>" +
+            "</ul>" +
+            "<br><strong>Built-in rules</strong> cover the most security-critical Event IDs:" +
+            "<br>4624, 4625, 4648, 4672, 4688, 4689, 4720, 4726, 4740, 4104, 1116, 1117 and more." +
+            "<br><br>Add custom rules, edit any rule and toggle enabled/disabled without restarting the server."),
+
+        new("⚙", "Settings",
+            "System-wide operational configuration affecting all monitoring:" +
+            "<ul style='margin:8px 0 0 20px;padding:0'>" +
+            "<li><strong>Collection:</strong> default poll interval (seconds), max parallel polls, WMI query timeout</li>" +
+            "<li><strong>Retention:</strong> days to keep events, alerts and audit log entries</li>" +
+            "<li><strong>Security:</strong> failed-login threshold for account lockout, lockout duration, JWT token expiry</li>" +
+            "<li><strong>Alert thresholds:</strong> brute-force failure count / window, password spray account count</li>" +
+            "<li><strong>Defender:</strong> days of history to pull on server startup</li>" +
+            "</ul>" +
+            "<br>Changes take effect immediately without a server restart."),
+
+        new("👥", "Users",
+            "Access account management for the platform." +
+            "<br><br><strong>Roles:</strong>" +
+            "<ul style='margin:6px 0 0 20px;padding:0'>" +
+            "<li><strong>Viewer</strong> – read-only access</li>" +
+            "<li><strong>Analyst</strong> – alert management</li>" +
+            "<li><strong>Senior Analyst</strong> – advanced operations</li>" +
+            "<li><strong>Admin</strong> – configuration management</li>" +
+            "<li><strong>SuperAdmin</strong> – full access</li>" +
+            "</ul>" +
+            "<br>Per account: username, role, active/disabled status, last login, must-change-password flag." +
+            "<br>The built-in <strong>eventadmin</strong> account is a SuperAdmin and cannot be deleted."),
+    ];
+}

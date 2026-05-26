@@ -1,0 +1,165 @@
+@page "/login"
+@layout EmptyLayout
+@inject NavigationManager Nav
+@inject WEF.Server.Services.AuthService Auth
+
+<PageTitle>Login - Event Forwarding Monitor</PageTitle>
+
+<div class="login-page cyber-bg">
+    <div class="login-card">
+        <div class="login-logo">
+            <svg viewBox="0 0 60 60" fill="none">
+                <circle cx="30" cy="30" r="28" stroke="#00d4ff" stroke-width="2" opacity="0.5"/>
+                <path d="M30 8 L52 20 L52 40 L30 52 L8 40 L8 20 Z" stroke="#00d4ff" stroke-width="2" fill="none"/>
+                <path d="M30 18 L44 26 L44 34 L30 42 L16 34 L16 26 Z" fill="rgba(0,212,255,0.2)"/>
+                <circle cx="30" cy="30" r="5" fill="#00d4ff"/>
+            </svg>
+            <h1 style="font-size:20px;letter-spacing:2px">Event Forwarding</h1>
+            <p>MONITOR</p>
+        </div>
+
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <div class="login-error">@_error</div>
+        }
+
+        @if (_mustChangePassword)
+        {
+            <div style="background:rgba(255,215,0,0.1);border:1px solid rgba(255,215,0,0.3);color:#ffd700;padding:10px;border-radius:6px;margin-bottom:16px;font-size:13px;">
+                ⚠ Security requirement: You must change your default password before continuing.
+            </div>
+        }
+
+        <EditForm Model="_loginModel" OnValidSubmit="HandleLogin">
+            <DataAnnotationsValidator />
+
+            <div class="form-group">
+                <label class="form-label">USERNAME</label>
+                <InputText @bind-Value="_loginModel.Username"
+                           class="form-control"
+                           placeholder="eventadmin"
+                           autocomplete="username"
+                           disabled="@_isLoading" />
+                <ValidationMessage For="@(() => _loginModel.Username)" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">PASSWORD</label>
+                <InputText @bind-Value="_loginModel.Password"
+                           type="password"
+                           class="form-control"
+                           placeholder="••••••••"
+                           autocomplete="current-password"
+                           disabled="@_isLoading" />
+                <ValidationMessage For="@(() => _loginModel.Password)" />
+            </div>
+
+            @if (_mustChangePassword)
+            {
+                <div class="form-group">
+                    <label class="form-label">NEW PASSWORD</label>
+                    <InputText @bind-Value="_loginModel.NewPassword"
+                               type="password"
+                               class="form-control"
+                               placeholder="Min 8 chars, uppercase, lowercase, digit or special"
+                               disabled="@_isLoading" />
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label">CONFIRM NEW PASSWORD</label>
+                    <InputText @bind-Value="_loginModel.ConfirmPassword"
+                               type="password"
+                               class="form-control"
+                               placeholder="Repeat new password"
+                               disabled="@_isLoading" />
+                </div>
+            }
+
+            <button type="submit" class="login-submit" disabled="@_isLoading">
+                @if (_isLoading)
+                { <span>AUTHENTICATING...</span> }
+                else
+                { <span>AUTHENTICATE →</span> }
+            </button>
+        </EditForm>
+
+        <div style="text-align:center;margin-top:20px;font-size:11px;color:var(--text-muted)">
+            Event Forwarding Monitor v1.0 | All access logged | Unauthorized access prohibited
+        </div>
+    </div>
+</div>
+
+@code {
+    private LoginModel _loginModel = new();
+    private bool _isLoading;
+    private bool _mustChangePassword;
+    private string _error = string.Empty;
+
+    protected override void OnInitialized()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        if (System.Web.HttpUtility.ParseQueryString(uri.Query)["logout"] == "true")
+        {
+            Auth.Logout();
+        }
+    }
+
+    private async Task HandleLogin()
+    {
+        _isLoading = true;
+        _error = string.Empty;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Auth.LoginAsync(_loginModel.Username!, _loginModel.Password!);
+
+            if (!result.Success)
+            {
+                _error = result.Error ?? "Authentication failed";
+                return;
+            }
+
+            if (result.MustChangePassword && !_mustChangePassword)
+            {
+                _mustChangePassword = true;
+                _isLoading = false;
+                return;
+            }
+
+            if (_mustChangePassword)
+            {
+                if (string.IsNullOrWhiteSpace(_loginModel.NewPassword))
+                { _error = "New password is required"; return; }
+                if (_loginModel.NewPassword != _loginModel.ConfirmPassword)
+                { _error = "Passwords do not match"; return; }
+
+                var changed = await Auth.ChangePasswordAsync(_loginModel.Password!, _loginModel.NewPassword!);
+                if (!changed.Success)
+                { _error = changed.Error ?? "Failed to change password"; return; }
+            }
+
+            Nav.NavigateTo("/");
+        }
+        catch (Exception ex)
+        {
+            _error = "An error occurred. Please try again.";
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    public class LoginModel
+    {
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Username required")]
+        public string? Username { get; set; }
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Password required")]
+        public string? Password { get; set; }
+
+        public string? NewPassword { get; set; }
+        public string? ConfirmPassword { get; set; }
+    }
+}

@@ -1,0 +1,209 @@
+@page "/settings"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "RequireAdmin")]
+@inject HttpClient Http
+@inject IJSRuntime JS
+
+<PageTitle>Settings - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">System Settings</h1>
+        <p class="page-subtitle">Platform configuration · Collection settings · Retention</p>
+    </div>
+</div>
+
+@if (_loading)
+{
+    <div style="padding:60px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+}
+else
+{
+    <!-- Collection Settings -->
+    <div class="card" style="margin-bottom:20px">
+        <h3 class="card-title">Event Collection</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+            <div>
+                <label class="form-label">Default Polling Interval (seconds)</label>
+                <input class="form-control" type="number" @bind="_polling_interval" min="10" max="3600" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">How often to collect events from each host. Default: 30s</div>
+            </div>
+            <div>
+                <label class="form-label">Max Parallel Polls</label>
+                <input class="form-control" type="number" @bind="_polling_max_parallel" min="1" max="500" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Max simultaneous host polls. Default: 50</div>
+            </div>
+            <div>
+                <label class="form-label">Collection Timeout (seconds)</label>
+                <input class="form-control" type="number" @bind="_polling_timeout" min="5" max="300" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">WMI query timeout per host. Default: 60s</div>
+            </div>
+            <div>
+                <label class="form-label">Max Events Per Collection</label>
+                <input class="form-control" type="number" @bind="_polling_max_events" min="100" max="50000" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Max events returned per poll cycle. Default: 5000</div>
+            </div>
+            <div>
+                <label class="form-label">Defender Startup History (days)</label>
+                <input class="form-control" type="number" @bind="_defender_startup_days" min="1" max="30" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Days of Defender events to pull on server startup. Default: 3</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Retention Settings -->
+    <div class="card" style="margin-bottom:20px">
+        <h3 class="card-title">Data Retention</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+            <div>
+                <label class="form-label">Event Retention (days)</label>
+                <input class="form-control" type="number" @bind="_retention_events" min="7" max="3650" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Delete events older than this. Default: 90 days</div>
+            </div>
+            <div>
+                <label class="form-label">Alert Retention (days)</label>
+                <input class="form-control" type="number" @bind="_retention_alerts" min="30" max="3650" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Delete resolved alerts older than this. Default: 365 days</div>
+            </div>
+            <div>
+                <label class="form-label">Audit Log Retention (days)</label>
+                <input class="form-control" type="number" @bind="_retention_audit" min="30" max="3650" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Delete audit entries older than this. Default: 730 days</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Security Settings -->
+    <div class="card" style="margin-bottom:20px">
+        <h3 class="card-title">Security</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+            <div>
+                <label class="form-label">Max Login Failures</label>
+                <input class="form-control" type="number" @bind="_security_max_failures" min="3" max="20" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Account lockout threshold. Default: 5</div>
+            </div>
+            <div>
+                <label class="form-label">Lockout Duration (minutes)</label>
+                <input class="form-control" type="number" @bind="_security_lockout_minutes" min="5" max="1440" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Duration of account lockout. Default: 30 min</div>
+            </div>
+            <div>
+                <label class="form-label">JWT Token Expiry (minutes)</label>
+                <input class="form-control" type="number" @bind="_security_jwt_minutes" min="15" max="1440" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Access token lifetime. Default: 480 min</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Alert Thresholds -->
+    <div class="card" style="margin-bottom:20px">
+        <h3 class="card-title">Alert Thresholds</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+            <div>
+                <label class="form-label">Brute Force Threshold</label>
+                <input class="form-control" type="number" @bind="_alert_brute_force" min="3" max="100" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Failed logons before brute force alert. Default: 10</div>
+            </div>
+            <div>
+                <label class="form-label">Brute Force Window (minutes)</label>
+                <input class="form-control" type="number" @bind="_alert_brute_window" min="1" max="60" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Time window for counting failures. Default: 5 min</div>
+            </div>
+            <div>
+                <label class="form-label">Password Spray Threshold</label>
+                <input class="form-control" type="number" @bind="_alert_spray_accounts" min="2" max="50" style="width:100%" />
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Unique accounts targeted before spray alert. Default: 5</div>
+            </div>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_message))
+    {
+        <div class="alert-message @(_success ? "success" : "error")" style="margin-bottom:16px">@_message</div>
+    }
+
+    <div class="flex gap-8">
+        <button class="btn btn-primary" @onclick="SaveSettings" disabled="@_saving">
+            @if (_saving) { <span>Saving...</span> } else { <span>Save Settings</span> }
+        </button>
+        <button class="btn btn-secondary" @onclick="LoadSettings">Reset</button>
+    </div>
+}
+
+@code {
+    private bool _loading = true, _saving = false, _success;
+    private string _message = string.Empty;
+
+    // Collection
+    private int _polling_interval = 30, _polling_max_parallel = 50, _polling_timeout = 60, _polling_max_events = 5000;
+    private int _defender_startup_days = 3;
+    // Retention
+    private int _retention_events = 90, _retention_alerts = 365, _retention_audit = 730;
+    // Security
+    private int _security_max_failures = 5, _security_lockout_minutes = 30, _security_jwt_minutes = 480;
+    // Alerts
+    private int _alert_brute_force = 10, _alert_brute_window = 5, _alert_spray_accounts = 5;
+
+    protected override async Task OnInitializedAsync() => await LoadSettings();
+
+    private async Task LoadSettings()
+    {
+        _loading = true; StateHasChanged();
+        try
+        {
+            var settings = await Http.GetFromJsonAsync<List<SettingDto>>("/api/settings") ?? new();
+            foreach (var s in settings)
+            {
+                if (!int.TryParse(s.value, out var v)) continue;
+                switch (s.key)
+                {
+                    case "polling.interval_seconds": _polling_interval = v; break;
+                    case "polling.max_parallel": _polling_max_parallel = v; break;
+                    case "polling.timeout_seconds": _polling_timeout = v; break;
+                    case "polling.max_events_per_collection": _polling_max_events = v; break;
+                    case "polling.defender_startup_days": _defender_startup_days = v; break;
+                    case "retention.events_days": _retention_events = v; break;
+                    case "retention.alerts_days": _retention_alerts = v; break;
+                    case "retention.audit_days": _retention_audit = v; break;
+                    case "security.max_login_failures": _security_max_failures = v; break;
+                    case "security.lockout_duration_minutes": _security_lockout_minutes = v; break;
+                    case "security.jwt_expiry_minutes": _security_jwt_minutes = v; break;
+                    case "alerts.brute_force_threshold": _alert_brute_force = v; break;
+                    case "alerts.brute_force_window_minutes": _alert_brute_window = v; break;
+                    case "alerts.spray_account_threshold": _alert_spray_accounts = v; break;
+                }
+            }
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task SaveSettings()
+    {
+        _saving = true; _message = string.Empty; StateHasChanged();
+        try
+        {
+            var updates = new Dictionary<string, string>
+            {
+                ["polling.interval_seconds"] = _polling_interval.ToString(),
+                ["polling.max_parallel"] = _polling_max_parallel.ToString(),
+                ["polling.timeout_seconds"] = _polling_timeout.ToString(),
+                ["polling.max_events_per_collection"] = _polling_max_events.ToString(),
+                ["polling.defender_startup_days"] = _defender_startup_days.ToString(),
+                ["retention.events_days"] = _retention_events.ToString(),
+                ["retention.alerts_days"] = _retention_alerts.ToString(),
+                ["retention.audit_days"] = _retention_audit.ToString(),
+                ["security.max_login_failures"] = _security_max_failures.ToString(),
+                ["security.lockout_duration_minutes"] = _security_lockout_minutes.ToString(),
+                ["security.jwt_expiry_minutes"] = _security_jwt_minutes.ToString(),
+                ["alerts.brute_force_threshold"] = _alert_brute_force.ToString(),
+                ["alerts.brute_force_window_minutes"] = _alert_brute_window.ToString(),
+                ["alerts.spray_account_threshold"] = _alert_spray_accounts.ToString()
+            };
+            var resp = await Http.PutAsJsonAsync("/api/settings", updates);
+            _success = resp.IsSuccessStatusCode;
+            _message = _success ? "Settings saved successfully." : "Failed to save settings.";
+        }
+        finally { _saving = false; }
+    }
+
+    record SettingDto(string key, string value, string? description);
+}

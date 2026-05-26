@@ -1,0 +1,231 @@
+@page "/settings/ad"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "RequireAdmin")]
+@inject HttpClient Http
+
+<PageTitle>AD Configuration - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Active Directory</h1>
+        <p class="page-subtitle">Domain configuration · LDAP settings · Computer discovery</p>
+    </div>
+    <button class="btn btn-primary" @onclick="OpenAddDomain">+ Add Domain</button>
+</div>
+
+@if (_loading)
+{
+    <div style="padding:60px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+}
+else
+{
+    @if (!_domains.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">🏛</div>
+            <div class="empty-title">No Domains Configured</div>
+            <div class="empty-desc">Add an Active Directory domain to enable computer auto-discovery</div>
+        </div>
+    }
+    else
+    {
+        @foreach (var domain in _domains)
+        {
+            <div class="card" style="margin-bottom:16px">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start">
+                    <div>
+                        <h3 style="margin:0 0 4px;font-size:16px">@domain.domainName</h3>
+                        <div style="font-size:12px;color:var(--text-muted)">@domain.ldapServer:@domain.ldapPort · @(domain.useSsl ? "LDAPS" : "LDAP")</div>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center">
+                        <span style="font-size:12px;color:@(domain.isEnabled ? "var(--accent-low)" : "var(--text-muted)")">
+                            @(domain.isEnabled ? "Enabled" : "Disabled")
+                        </span>
+                        <button class="btn btn-secondary btn-sm" @onclick="() => EditDomain(domain)">Edit</button>
+                        <button class="btn btn-secondary btn-sm" @onclick="() => TestConnection(domain.id)">Test</button>
+                        <button class="btn btn-secondary btn-sm" @onclick="() => SyncDomain(domain.id)">Sync Now</button>
+                        <button class="btn btn-secondary btn-sm" @onclick="() => DeleteDomain(domain.id)">Remove</button>
+                    </div>
+                </div>
+
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px">
+                    <div><div class="form-label">BASE DN</div><div class="mono" style="font-size:12px">@domain.baseDn</div></div>
+                    <div><div class="form-label">SERVICE ACCOUNT</div><div class="mono" style="font-size:12px">@(domain.serviceAccount ?? "Current User")</div></div>
+                    <div><div class="form-label">OU FILTER</div><div style="font-size:12px">@(string.IsNullOrEmpty(domain.ouFilter) ? "All OUs" : domain.ouFilter)</div></div>
+                    <div><div class="form-label">AUTO SYNC</div><div style="font-size:12px">@(domain.autoSync ? $"Every {domain.syncIntervalMinutes} min" : "Manual only")</div></div>
+                    <div><div class="form-label">LAST SYNC</div><div class="mono" style="font-size:12px">@(domain.lastSyncAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "Never")</div></div>
+                    <div><div class="form-label">COMPUTERS FOUND</div><div class="mono">@domain.computerCount</div></div>
+                </div>
+
+                @if (!string.IsNullOrEmpty(_testResults.GetValueOrDefault(domain.id.ToString())))
+                {
+                    <div class="alert-message @(_testSuccess.GetValueOrDefault(domain.id.ToString()) ? "success" : "error")" style="margin-top:12px">
+                        @_testResults[domain.id.ToString()]
+                    </div>
+                }
+            </div>
+        }
+    }
+}
+
+<!-- Add/Edit Domain Modal -->
+@if (_showForm)
+{
+    <div class="modal-overlay" @onclick="CloseForm">
+        <div class="modal" style="max-width:620px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">@(_editingDomain == null ? "Add Domain" : "Edit Domain")</h3>
+                <button class="modal-close" @onclick="CloseForm">✕</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:14px">
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
+                    <div>
+                        <label class="form-label">Domain Name *</label>
+                        <input class="form-control" @bind="_form.domainName" placeholder="corp.local" style="width:100%" />
+                    </div>
+                    <div>
+                        <label class="form-label">LDAP Server *</label>
+                        <input class="form-control" @bind="_form.ldapServer" placeholder="dc01.corp.local" style="width:100%" />
+                    </div>
+                    <div>
+                        <label class="form-label">LDAP Port</label>
+                        <input class="form-control" type="number" @bind="_form.ldapPort" style="width:100%" />
+                    </div>
+                    <div>
+                        <label class="form-label">Use SSL (LDAPS)</label>
+                        <select class="form-control" @bind="_form.useSslStr" style="width:100%">
+                            <option value="false">No (port 389)</option>
+                            <option value="true">Yes (port 636)</option>
+                        </select>
+                    </div>
+                    <div style="grid-column:1/-1">
+                        <label class="form-label">Base DN (auto-detected if empty)</label>
+                        <input class="form-control" @bind="_form.baseDn" placeholder="DC=corp,DC=local" style="width:100%" />
+                    </div>
+                    <div>
+                        <label class="form-label">Service Account (UPN or domain\user)</label>
+                        <input class="form-control" @bind="_form.serviceAccount" placeholder="svc-wef@corp.local" style="width:100%" />
+                    </div>
+                    <div>
+                        <label class="form-label">Service Account Password</label>
+                        <input class="form-control" type="password" @bind="_form.servicePassword" placeholder="Leave blank to keep current" style="width:100%" />
+                    </div>
+                    <div style="grid-column:1/-1">
+                        <label class="form-label">OU Filter (comma-separated, blank = all)</label>
+                        <input class="form-control" @bind="_form.ouFilter" placeholder="OU=Workstations,DC=corp,DC=local" style="width:100%" />
+                    </div>
+                    <div>
+                        <label class="form-label">Auto Sync</label>
+                        <select class="form-control" @bind="_form.autoSyncStr" style="width:100%">
+                            <option value="true">Enabled</option>
+                            <option value="false">Disabled</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">Sync Interval (minutes)</label>
+                        <input class="form-control" type="number" @bind="_form.syncIntervalMinutes" min="5" max="1440" style="width:100%" />
+                    </div>
+                </div>
+                @if (!string.IsNullOrEmpty(_formError))
+                {
+                    <div class="alert-message error">@_formError</div>
+                }
+                <div class="flex gap-8">
+                    <button class="btn btn-primary" @onclick="SaveDomain" disabled="@_saving">
+                        @if (_saving) { <span>Saving...</span> } else { <span>@(_editingDomain == null ? "Add Domain" : "Save Changes")</span> }
+                    </button>
+                    <button class="btn btn-secondary" @onclick="CloseForm">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<DomainDto> _domains = new();
+    private bool _loading = true, _showForm = false, _saving = false;
+    private DomainDto? _editingDomain;
+    private string _formError = string.Empty;
+    private Dictionary<string, string> _testResults = new();
+    private Dictionary<string, bool> _testSuccess = new();
+    private DomainForm _form = new();
+
+    protected override async Task OnInitializedAsync() => await LoadDomains();
+
+    private async Task LoadDomains()
+    {
+        _loading = true; StateHasChanged();
+        try { _domains = await Http.GetFromJsonAsync<List<DomainDto>>("/api/settings/ad-domains") ?? new(); }
+        finally { _loading = false; }
+    }
+
+    private void OpenAddDomain() { _editingDomain = null; _form = new(); _formError = string.Empty; _showForm = true; }
+
+    private void EditDomain(DomainDto d)
+    {
+        _editingDomain = d;
+        _form = new() { domainName = d.domainName, ldapServer = d.ldapServer, ldapPort = d.ldapPort,
+            useSslStr = d.useSsl ? "true" : "false", baseDn = d.baseDn ?? "", serviceAccount = d.serviceAccount ?? "",
+            ouFilter = d.ouFilter ?? "", autoSyncStr = d.autoSync ? "true" : "false", syncIntervalMinutes = d.syncIntervalMinutes };
+        _formError = string.Empty;
+        _showForm = true;
+    }
+
+    private void CloseForm() { _showForm = false; _editingDomain = null; }
+
+    private async Task SaveDomain()
+    {
+        if (string.IsNullOrWhiteSpace(_form.domainName) || string.IsNullOrWhiteSpace(_form.ldapServer))
+        { _formError = "Domain name and LDAP server are required."; return; }
+        _saving = true; _formError = string.Empty;
+        try
+        {
+            var payload = new
+            {
+                domainName = _form.domainName, ldapServer = _form.ldapServer, ldapPort = _form.ldapPort,
+                useSsl = _form.useSslStr == "true", baseDn = _form.baseDn, serviceAccount = _form.serviceAccount,
+                servicePassword = _form.servicePassword, ouFilter = _form.ouFilter,
+                autoSync = _form.autoSyncStr == "true", syncIntervalMinutes = _form.syncIntervalMinutes
+            };
+            var resp = _editingDomain == null
+                ? await Http.PostAsJsonAsync("/api/settings/ad-domains", payload)
+                : await Http.PutAsJsonAsync($"/api/settings/ad-domains/{_editingDomain.id}", payload);
+            if (resp.IsSuccessStatusCode) { _showForm = false; await LoadDomains(); }
+            else _formError = "Failed to save domain configuration.";
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task TestConnection(long id)
+    {
+        var key = id.ToString();
+        _testResults.Remove(key); _testSuccess.Remove(key); StateHasChanged();
+        var resp = await Http.PostAsync($"/api/settings/ad-domains/{id}/test", null);
+        _testSuccess[key] = resp.IsSuccessStatusCode;
+        _testResults[key] = resp.IsSuccessStatusCode ? "Connection successful! LDAP bind succeeded." : "Connection failed. Check server address and credentials.";
+        StateHasChanged();
+    }
+
+    private async Task SyncDomain(long id)
+    {
+        await Http.PostAsync($"/api/settings/ad-domains/{id}/sync", null);
+        await LoadDomains();
+    }
+
+    private async Task DeleteDomain(long id)
+    {
+        await Http.DeleteAsync($"/api/settings/ad-domains/{id}");
+        await LoadDomains();
+    }
+
+    class DomainForm
+    {
+        public string domainName = string.Empty, ldapServer = string.Empty, baseDn = string.Empty;
+        public string serviceAccount = string.Empty, servicePassword = string.Empty, ouFilter = string.Empty;
+        public int ldapPort = 389, syncIntervalMinutes = 60;
+        public string useSslStr = "false", autoSyncStr = "true";
+    }
+
+    record DomainDto(long id, string domainName, string ldapServer, int ldapPort, bool useSsl,
+        string? baseDn, string? serviceAccount, string? ouFilter, bool autoSync,
+        int syncIntervalMinutes, DateTimeOffset? lastSyncAt, int computerCount, bool isEnabled);
+}

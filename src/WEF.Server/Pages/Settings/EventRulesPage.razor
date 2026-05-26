@@ -1,0 +1,416 @@
+@page "/settings/event-rules"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@implements IDisposable
+@inject HttpClient Http
+@inject IJSRuntime JS
+
+<PageTitle>Event Rules - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Event Rules</h1>
+        <p class="page-subtitle">@_rules.Count rules · @_rules.Count(r => r.isEnabled) enabled · defines which Event IDs are collected</p>
+    </div>
+    <button class="btn btn-primary" @onclick="OpenAdd">+ Add Rule</button>
+</div>
+
+<!-- Filters -->
+<div class="filters-bar">
+    <div class="search-bar" style="flex:2;min-width:180px">
+        <span class="search-icon">🔍</span>
+        <input class="search-input" placeholder="Search by name or Event ID..."
+               value="@_search" @oninput="OnSearchChanged" />
+    </div>
+    <select class="form-control" style="width:150px" @bind="_enabledFilter" @bind:after="LoadRules">
+        <option value="">All</option>
+        <option value="true">Enabled only</option>
+        <option value="false">Disabled only</option>
+    </select>
+    <button class="btn btn-secondary btn-sm" @onclick="ClearFilters">✕ Clear</button>
+</div>
+
+<!-- Rules Table -->
+<div class="card" style="padding:0">
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+    }
+    else if (!_rules.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">📋</div>
+            <div class="empty-title">No Event Rules</div>
+            <div class="empty-desc">Add rules to define which Windows Event IDs are collected</div>
+        </div>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th style="width:80px">EVENT ID</th>
+                    <th style="width:200px">NAME</th>
+                    <th style="width:100px">LOG SOURCE</th>
+                    <th style="width:90px">SEVERITY</th>
+                    <th style="width:130px">CATEGORY</th>
+                    <th style="width:90px">MITRE</th>
+                    <th style="width:70px">ALERT</th>
+                    <th style="width:80px">MATCHES</th>
+                    <th style="width:80px">ENABLED</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var rule in _rules)
+                {
+                    <tr class="event-row">
+                        <td class="mono" style="font-size:13px;font-weight:700;color:var(--accent)">@rule.eventId</td>
+                        <td style="font-size:13px">
+                            <span title="@rule.description">@rule.name</span>
+                            @if (rule.isBuiltIn)
+                            {
+                                <span style="font-size:10px;color:var(--text-muted);margin-left:6px">built-in</span>
+                            }
+                        </td>
+                        <td style="font-size:12px">@rule.logSource</td>
+                        <td>
+                            <span class="severity-badge severity-@rule.severity.ToLower()">@rule.severity</span>
+                        </td>
+                        <td style="font-size:11px">@FormatCategory(rule.threatCategory)</td>
+                        <td>
+                            @if (!string.IsNullOrEmpty(rule.mitreTechniqueId))
+                            {
+                                <span class="mitre-badge">@rule.mitreTechniqueId</span>
+                            }
+                        </td>
+                        <td style="text-align:center">
+                            @if (rule.generatesAlert)
+                            {
+                                <span style="color:var(--accent-warning);font-size:14px" title="Generates alert">⚡</span>
+                            }
+                        </td>
+                        <td class="mono" style="font-size:12px;color:var(--text-muted)">@rule.totalMatches</td>
+                        <td>
+                            <button class="btn btn-secondary btn-xs"
+                                    style="color:@(rule.isEnabled ? "var(--accent-low)" : "var(--text-muted)")"
+                                    title="@(rule.isEnabled ? "Click to disable" : "Click to enable")"
+                                    @onclick="() => ToggleRule(rule)">
+                                @(rule.isEnabled ? "ON" : "OFF")
+                            </button>
+                        </td>
+                        <td>
+                            <div class="flex gap-4">
+                                <button class="btn btn-secondary btn-xs" @onclick="() => OpenEdit(rule)">Edit</button>
+                                @if (!rule.isBuiltIn)
+                                {
+                                    <button class="btn btn-secondary btn-xs" style="color:var(--accent-critical)"
+                                            @onclick="() => ConfirmDelete(rule)">Del</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+<!-- Add / Edit Modal -->
+@if (_showForm)
+{
+    <div class="modal-overlay" @onclick="CloseForm">
+        <div class="modal" style="max-width:640px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">@(_editingId.HasValue ? "Edit Rule" : "Add Event Rule")</h3>
+                <button class="modal-close" @onclick="CloseForm">✕</button>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+                <div>
+                    <label class="form-label">Event ID *</label>
+                    <input class="form-control" type="number" @bind="_formEventId"
+                           min="1" max="99999" style="width:100%" />
+                </div>
+                <div>
+                    <label class="form-label">Log Source</label>
+                    <input class="form-control" @bind="_formLogSource"
+                           placeholder="Security / System / Application" style="width:100%" />
+                </div>
+                <div style="grid-column:1/-1">
+                    <label class="form-label">Name *</label>
+                    <input class="form-control" @bind="_formName" style="width:100%" />
+                </div>
+                <div style="grid-column:1/-1">
+                    <label class="form-label">Description</label>
+                    <textarea class="form-control" @bind="_formDescription" rows="2" style="width:100%;resize:vertical"></textarea>
+                </div>
+                <div>
+                    <label class="form-label">Severity</label>
+                    <select class="form-control" @bind="_formSeverity" style="width:100%">
+                        <option value="Informational">Informational</option>
+                        <option value="Low">Low</option>
+                        <option value="Medium">Medium</option>
+                        <option value="High">High</option>
+                        <option value="Critical">Critical</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="form-label">Threat Category</label>
+                    <select class="form-control" @bind="_formCategory" style="width:100%">
+                        <option value="None">None</option>
+                        <option value="BruteForce">Brute Force</option>
+                        <option value="LateralMovement">Lateral Movement</option>
+                        <option value="PrivilegeEscalation">Privilege Escalation</option>
+                        <option value="Persistence">Persistence</option>
+                        <option value="CredentialDumping">Credential Dumping</option>
+                        <option value="PowerShellAbuse">PowerShell Abuse</option>
+                        <option value="DefenseEvasion">Defense Evasion</option>
+                        <option value="MalwareDetection">Malware Detection</option>
+                        <option value="WmiAbuse">WMI Abuse</option>
+                        <option value="Discovery">Discovery</option>
+                        <option value="Execution">Execution</option>
+                        <option value="UnauthorizedAccess">Unauthorized Access</option>
+                        <option value="EventTampering">Event Tampering</option>
+                        <option value="LOLBin">LOLBin</option>
+                        <option value="CommandAndControl">C2</option>
+                        <option value="DataExfiltration">Data Exfiltration</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="form-label">MITRE Technique ID</label>
+                    <input class="form-control" @bind="_formMitreId"
+                           placeholder="e.g. T1078" style="width:100%" />
+                </div>
+                <div>
+                    <label class="form-label">MITRE Tactic</label>
+                    <input class="form-control" @bind="_formMitreTactic"
+                           placeholder="e.g. Initial Access" style="width:100%" />
+                </div>
+                <div>
+                    <label class="form-label">Risk Score (0–10)</label>
+                    <input class="form-control" type="number" @bind="_formRiskScore"
+                           min="0" max="10" step="0.5" style="width:100%" />
+                </div>
+                <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:10px">
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                        <input type="checkbox" @bind="_formEnabled" />
+                        <span style="font-size:13px">Enabled</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                        <input type="checkbox" @bind="_formGeneratesAlert" />
+                        <span style="font-size:13px">Generates Alert</span>
+                    </label>
+                </div>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_formError))
+            {
+                <div class="alert-message error" style="margin-top:12px">@_formError</div>
+            }
+
+            <div class="flex gap-8" style="margin-top:16px">
+                <button class="btn btn-primary" @onclick="SaveRule" disabled="@_saving">
+                    @if (_saving) { <span>Saving...</span> } else { <span>@(_editingId.HasValue ? "Update" : "Create")</span> }
+                </button>
+                <button class="btn btn-secondary" @onclick="CloseForm">Cancel</button>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- Delete Confirm Modal -->
+@if (_deletingRule != null)
+{
+    <div class="modal-overlay" @onclick="() => _deletingRule = null">
+        <div class="modal" style="max-width:400px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">Delete Rule</h3>
+                <button class="modal-close" @onclick="() => _deletingRule = null">✕</button>
+            </div>
+            <p style="font-size:14px;margin-bottom:16px">
+                Delete rule <strong>@_deletingRule.name</strong> (Event ID @_deletingRule.eventId)?
+                This cannot be undone.
+            </p>
+            <div class="flex gap-8">
+                <button class="btn btn-primary" style="background:var(--accent-critical)"
+                        @onclick="DeleteRule" disabled="@_saving">Delete</button>
+                <button class="btn btn-secondary" @onclick="() => _deletingRule = null">Cancel</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<RuleDto> _rules = new();
+    private bool _loading = true, _saving;
+    private string _search = string.Empty, _enabledFilter = string.Empty;
+
+    // Form state
+    private bool _showForm;
+    private long? _editingId;
+    private int _formEventId = 4624;
+    private string _formName = string.Empty, _formDescription = string.Empty;
+    private string _formLogSource = "Security", _formSeverity = "Medium", _formCategory = "None";
+    private string _formMitreId = string.Empty, _formMitreTactic = string.Empty;
+    private double _formRiskScore = 5.0;
+    private bool _formEnabled = true, _formGeneratesAlert = true;
+    private string _formError = string.Empty;
+
+    private RuleDto? _deletingRule;
+
+    private System.Threading.Timer? _searchTimer;
+
+    protected override async Task OnInitializedAsync() => await LoadRules();
+
+    private async Task LoadRules()
+    {
+        _loading = true;
+        try
+        {
+            var url = "/api/event-rules";
+            var qs = new List<string>();
+            if (!string.IsNullOrWhiteSpace(_search)) qs.Add($"search={Uri.EscapeDataString(_search)}");
+            if (!string.IsNullOrWhiteSpace(_enabledFilter)) qs.Add($"enabled={_enabledFilter}");
+            if (qs.Any()) url += "?" + string.Join("&", qs);
+
+            var result = await Http.GetFromJsonAsync<List<RuleDto>>(url);
+            _rules = result ?? new();
+        }
+        catch { _rules = new(); }
+        finally { _loading = false; }
+    }
+
+    private void OnSearchChanged(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? string.Empty;
+        _searchTimer?.Dispose();
+        _searchTimer = new System.Threading.Timer(_ =>
+        {
+            _ = InvokeAsync(LoadRules);
+        }, null, 300, Timeout.Infinite);
+    }
+
+    private void ClearFilters() { _search = string.Empty; _enabledFilter = string.Empty; _ = LoadRules(); }
+
+    private void OpenAdd()
+    {
+        _editingId = null;
+        _formEventId = 0; _formName = string.Empty; _formDescription = string.Empty;
+        _formLogSource = "Security"; _formSeverity = "Medium"; _formCategory = "None";
+        _formMitreId = string.Empty; _formMitreTactic = string.Empty;
+        _formRiskScore = 5.0; _formEnabled = true; _formGeneratesAlert = true;
+        _formError = string.Empty; _showForm = true;
+    }
+
+    private void OpenEdit(RuleDto rule)
+    {
+        _editingId = rule.id;
+        _formEventId = rule.eventId; _formName = rule.name; _formDescription = rule.description ?? string.Empty;
+        _formLogSource = rule.logSource ?? "Security"; _formSeverity = rule.severity; _formCategory = rule.threatCategory;
+        _formMitreId = rule.mitreTechniqueId ?? string.Empty; _formMitreTactic = rule.mitreTactic ?? string.Empty;
+        _formRiskScore = rule.riskScore; _formEnabled = rule.isEnabled; _formGeneratesAlert = rule.generatesAlert;
+        _formError = string.Empty; _showForm = true;
+    }
+
+    private void CloseForm() { _showForm = false; _formError = string.Empty; }
+
+    private async Task SaveRule()
+    {
+        if (string.IsNullOrWhiteSpace(_formName)) { _formError = "Name is required"; return; }
+        if (_formEventId <= 0 || _formEventId > 99999) { _formError = "Event ID must be 1–99999"; return; }
+
+        _saving = true; _formError = string.Empty;
+        try
+        {
+            var body = new {
+                name = _formName.Trim(),
+                description = _formDescription.Trim(),
+                eventId = _formEventId,
+                logSource = _formLogSource.Trim(),
+                severity = _formSeverity,
+                threatCategory = _formCategory,
+                mitreTechniqueId = _formMitreId.Trim(),
+                mitreTactic = _formMitreTactic.Trim(),
+                isEnabled = _formEnabled,
+                generatesAlert = _formGeneratesAlert,
+                riskScore = _formRiskScore
+            };
+
+            System.Net.Http.HttpResponseMessage resp;
+            if (_editingId.HasValue)
+                resp = await Http.PutAsJsonAsync($"/api/event-rules/{_editingId}", body);
+            else
+                resp = await Http.PostAsJsonAsync("/api/event-rules", body);
+
+            if (resp.IsSuccessStatusCode)
+            {
+                _showForm = false;
+                await LoadRules();
+            }
+            else
+            {
+                var err = await resp.Content.ReadFromJsonAsync<ErrorDto>();
+                _formError = err?.error ?? $"Save failed ({(int)resp.StatusCode})";
+            }
+        }
+        catch (Exception ex) { _formError = ex.Message; }
+        finally { _saving = false; }
+    }
+
+    private async Task ToggleRule(RuleDto rule)
+    {
+        try
+        {
+            var resp = await Http.PatchAsync($"/api/event-rules/{rule.id}/toggle", null);
+            if (resp.IsSuccessStatusCode)
+                await LoadRules();
+        }
+        catch { }
+    }
+
+    private void ConfirmDelete(RuleDto rule) { _deletingRule = rule; }
+
+    private async Task DeleteRule()
+    {
+        if (_deletingRule == null) return;
+        _saving = true;
+        try
+        {
+            var resp = await Http.DeleteAsync($"/api/event-rules/{_deletingRule.id}");
+            if (resp.IsSuccessStatusCode)
+            {
+                _deletingRule = null;
+                await LoadRules();
+            }
+        }
+        catch { }
+        finally { _saving = false; }
+    }
+
+    public void Dispose() => _searchTimer?.Dispose();
+
+    private string FormatCategory(string? cat) => cat switch
+    {
+        "BruteForce" => "Brute Force",
+        "LateralMovement" => "Lateral Movement",
+        "PrivilegeEscalation" => "Priv. Escalation",
+        "PowerShellAbuse" => "PowerShell",
+        "DefenseEvasion" => "Defense Evasion",
+        "CredentialDumping" => "Cred. Dumping",
+        "MalwareDetection" => "Malware",
+        "WmiAbuse" => "WMI Abuse",
+        "ScheduledTaskAbuse" => "Sched. Task",
+        "CommandAndControl" => "C2",
+        "DataExfiltration" => "Exfiltration",
+        "EventTampering" => "Event Tamper",
+        "UnauthorizedAccess" => "Unauth. Access",
+        "None" or null => "—",
+        _ => cat
+    };
+
+    record RuleDto(long id, string name, string? description, int eventId, string? logSource,
+        string severity, string threatCategory, string? mitreTechniqueId, string? mitreTactic,
+        bool isEnabled, bool isBuiltIn, bool generatesAlert, double riskScore,
+        int totalMatches, DateTimeOffset? lastMatchedAt, DateTimeOffset createdAt, DateTimeOffset updatedAt);
+    record ErrorDto(string error);
+}

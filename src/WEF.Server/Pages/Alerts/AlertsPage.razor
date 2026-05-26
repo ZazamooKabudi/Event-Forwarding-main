@@ -1,0 +1,419 @@
+@page "/alerts"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@implements IDisposable
+@inject HttpClient Http
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+<PageTitle>Alerts - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Alerts</h1>
+        <p class="page-subtitle">@_total alerts · @_open open · @_critical critical</p>
+    </div>
+    <div style="font-size:12px;color:var(--text-muted)">Auto-refresh in @_countdown s</div>
+</div>
+
+<!-- Filters -->
+<div class="filters-bar">
+    <div class="search-bar" style="flex:2;min-width:200px">
+        <span class="search-icon">🔍</span>
+        <input class="search-input" placeholder="Search alerts..."
+               value="@_search" @oninput="OnSearchChanged" />
+    </div>
+
+    <select class="form-control" style="width:140px" @bind="_statusFilter" @bind:after="LoadAlerts">
+        <option value="">All Statuses</option>
+        <option value="New">New</option>
+        <option value="Acknowledged">Acknowledged</option>
+        <option value="Investigating">Investigating</option>
+        <option value="Resolved">Resolved</option>
+        <option value="FalsePositive">False Positive</option>
+    </select>
+
+    <select class="form-control" style="width:140px" @bind="_severityFilter" @bind:after="LoadAlerts">
+        <option value="">All Severities</option>
+        <option value="Critical">Critical</option>
+        <option value="High">High</option>
+        <option value="Medium">Medium</option>
+        <option value="Low">Low</option>
+    </select>
+
+    <select class="form-control" style="width:170px" @bind="_categoryFilter" @bind:after="LoadAlerts">
+        <option value="">All Categories</option>
+        <option value="BruteForce">Brute Force</option>
+        <option value="LateralMovement">Lateral Movement</option>
+        <option value="Persistence">Persistence</option>
+        <option value="PrivilegeEscalation">Privilege Escalation</option>
+        <option value="PowerShellAbuse">PowerShell</option>
+        <option value="DefenseEvasion">Defense Evasion</option>
+        <option value="CredentialDumping">Credential Dumping</option>
+        <option value="MalwareDetection">Malware</option>
+    </select>
+
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap">
+        <input type="checkbox" @bind="_unassignedOnly" @bind:after="LoadAlerts" />
+        <span style="font-size:13px">Unassigned</span>
+    </label>
+
+    <button class="btn btn-secondary btn-sm" @onclick="ClearFilters">✕ Clear</button>
+</div>
+
+<!-- Alert Table -->
+<div class="card" style="padding:0">
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center">
+            <div class="cyber-loader" style="margin:0 auto 12px"></div>
+        </div>
+    }
+    else if (!_alerts.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">🔔</div>
+            <div class="empty-title">No Alerts Found</div>
+            <div class="empty-desc">No alerts match your current filters</div>
+        </div>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>TIME</th>
+                    <th>SEVERITY</th>
+                    <th>TITLE</th>
+                    <th>HOST</th>
+                    <th>CATEGORY</th>
+                    <th>STATUS</th>
+                    <th>ASSIGNED</th>
+                    <th>MITRE</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var alert in _alerts)
+                {
+                    <tr class="event-row" style="cursor:pointer" @onclick="() => SelectAlert(alert)">
+                        <td class="mono" style="font-size:12px;white-space:nowrap">@FormatTime(alert.createdAt)</td>
+                        <td><span class="severity-badge severity-@alert.severity.ToLower()">@alert.severity</span></td>
+                        <td style="font-size:13px;max-width:300px">
+                            <span class="truncate" title="@alert.title">@alert.title</span>
+                        </td>
+                        <td class="mono" style="font-size:12px">@alert.computerHostname</td>
+                        <td style="font-size:12px">@FormatCategory(alert.threatCategory)</td>
+                        <td><span class="status-badge status-@alert.status.ToLower()">@alert.status</span></td>
+                        <td style="font-size:12px">@(alert.assignedTo ?? "—")</td>
+                        <td>
+                            @if (!string.IsNullOrEmpty(alert.mitreTechniqueId))
+                            {
+                                <span class="mitre-badge">@alert.mitreTechniqueId</span>
+                            }
+                        </td>
+                        <td>
+                            <div class="flex gap-4" @onclick:stopPropagation>
+                                @if (alert.status is "New" or "Investigating")
+                                {
+                                    <button class="btn btn-secondary btn-xs" @onclick="() => AcknowledgeAlert(alert.id)">Ack</button>
+                                }
+                                @if (alert.status is "New" or "Acknowledged" or "Investigating")
+                                {
+                                    <button class="btn btn-secondary btn-xs" @onclick="() => OpenResolve(alert)">Resolve</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <div class="pagination" style="padding:12px 16px">
+            <span class="text-muted">Showing @((_page-1)*_pageSize+1)–@Math.Min(_page*_pageSize, _total) of @_total alerts</span>
+            <div class="page-controls">
+                <button class="page-btn" @onclick="PrevPage" disabled="@(_page <= 1)">← Prev</button>
+                <button class="page-btn" @onclick="NextPage" disabled="@(_page >= _totalPages)">Next →</button>
+            </div>
+        </div>
+    }
+</div>
+
+<!-- Alert Detail Modal -->
+@if (_selectedAlert != null)
+{
+    <div class="modal-overlay" @onclick="CloseDetail">
+        <div class="modal" style="max-width:860px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">
+                    @_selectedAlert.title
+                    <span class="severity-badge severity-@_selectedAlert.severity.ToLower()" style="margin-left:8px">
+                        @_selectedAlert.severity
+                    </span>
+                </h3>
+                <button class="modal-close" @onclick="CloseDetail">✕</button>
+            </div>
+
+            @if (_detailAlert != null)
+            {
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+                    <div>
+                        <div class="form-label">HOST</div>
+                        <div class="mono">@_detailAlert.computer?.hostname</div>
+                    </div>
+                    <div>
+                        <div class="form-label">TRIGGERED</div>
+                        <div class="mono">@_detailAlert.createdAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</div>
+                    </div>
+                    <div>
+                        <div class="form-label">STATUS</div>
+                        <span class="status-badge status-@_detailAlert.status.ToLower()">@_detailAlert.status</span>
+                    </div>
+                    <div>
+                        <div class="form-label">ASSIGNED TO</div>
+                        <div>@(_detailAlert.assignedTo ?? "Unassigned")</div>
+                    </div>
+                    @if (!string.IsNullOrEmpty(_detailAlert.mitreTechniqueId))
+                    {
+                        <div>
+                            <div class="form-label">MITRE ATT&CK</div>
+                            <div>
+                                <span class="mitre-badge">@_detailAlert.mitreTechniqueId</span>
+                                <span style="margin-left:8px;font-size:13px">@_detailAlert.mitreTactic</span>
+                            </div>
+                        </div>
+                    }
+                    <div>
+                        <div class="form-label">EVENT COUNT</div>
+                        <div>@_detailAlert.relatedEventCount events</div>
+                    </div>
+                </div>
+
+                @if (!string.IsNullOrEmpty(_detailAlert.aiRecommendedActions))
+                {
+                    <div class="ai-analysis" style="margin-bottom:16px">
+                        <div class="ai-analysis-header">🤖 AI Recommendation</div>
+                        <div style="font-size:13px;color:var(--text-secondary);white-space:pre-line">
+                            @_detailAlert.aiRecommendedActions
+                        </div>
+                    </div>
+                }
+
+                <!-- Comments -->
+                @if (_detailAlert.comments.Any())
+                {
+                    <div style="margin-bottom:16px">
+                        <div class="form-label" style="margin-bottom:8px">COMMENTS</div>
+                        @foreach (var c in _detailAlert.comments)
+                        {
+                            <div style="background:var(--bg-input);border-radius:6px;padding:10px;margin-bottom:8px">
+                                <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px">
+                                    @c.author · @c.createdAt.ToLocalTime().ToString("MM-dd HH:mm")
+                                </div>
+                                <div style="font-size:13px">@c.content</div>
+                            </div>
+                        }
+                    </div>
+                }
+
+                <!-- Add Comment -->
+                <div style="display:flex;gap:8px;margin-bottom:16px">
+                    <input class="form-control" placeholder="Add a comment..." @bind="_newComment" style="flex:1" />
+                    <button class="btn btn-primary btn-sm" @onclick="AddComment">Add</button>
+                </div>
+
+                <div class="flex gap-8">
+                    @if (_detailAlert.status == "Open")
+                    {
+                        <button class="btn btn-secondary btn-sm" @onclick="() => AcknowledgeAlert(_detailAlert.id)">Acknowledge</button>
+                    }
+                    @if (_detailAlert.status is "Open" or "Acknowledged")
+                    {
+                        <button class="btn btn-primary btn-sm" @onclick="() => OpenResolve(new AlertDto(_detailAlert.id, _detailAlert.title, _detailAlert.severity, _detailAlert.computer?.hostname, _detailAlert.threatCategory, _detailAlert.status, _detailAlert.assignedTo, _detailAlert.mitreTechniqueId, _detailAlert.createdAt))">Resolve</button>
+                        <button class="btn btn-secondary btn-sm" @onclick="() => MarkFalsePositive(_detailAlert.id)">False Positive</button>
+                    }
+                    <button class="btn btn-secondary btn-sm" @onclick='() => Nav.NavigateTo($"/computers/{_detailAlert.computerId}")'>View Host</button>
+                </div>
+            }
+            else
+            {
+                <div class="cyber-loader" style="margin:20px auto"></div>
+            }
+        </div>
+    </div>
+}
+
+<!-- Resolve Modal -->
+@if (_resolvingAlert != null)
+{
+    <div class="modal-overlay" @onclick="() => _resolvingAlert = null">
+        <div class="modal" style="max-width:480px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">Resolve Alert</h3>
+                <button class="modal-close" @onclick="() => _resolvingAlert = null">✕</button>
+            </div>
+            <div style="margin-bottom:16px">
+                <label class="form-label">Resolution Notes</label>
+                <textarea class="form-control" rows="4" placeholder="Describe how this alert was investigated and resolved..."
+                          @bind="_resolveNotes" style="width:100%;resize:vertical"></textarea>
+            </div>
+            <div class="flex gap-8">
+                <button class="btn btn-primary" @onclick="ResolveAlert">Resolve</button>
+                <button class="btn btn-secondary" @onclick="() => _resolvingAlert = null">Cancel</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<AlertDto> _alerts = new();
+    private AlertDetailDto? _detailAlert;
+    private AlertDto? _selectedAlert;
+    private AlertDto? _resolvingAlert;
+    private bool _loading = true;
+    private int _total, _open, _critical, _page = 1, _pageSize = 50, _totalPages;
+    private string _search = string.Empty, _statusFilter = string.Empty;
+    private string _severityFilter = string.Empty, _categoryFilter = string.Empty;
+    private bool _unassignedOnly;
+    private string _newComment = string.Empty, _resolveNotes = string.Empty;
+    private System.Threading.Timer? _autoRefreshTimer;
+    private int _countdown = 30;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAlerts();
+        _autoRefreshTimer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                _countdown--;
+                if (_countdown <= 0)
+                {
+                    _countdown = 30;
+                    if (_selectedAlert == null && _resolvingAlert == null)
+                        await LoadAlerts();
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, 1000, 1000);
+    }
+
+    private async Task LoadAlerts()
+    {
+        _loading = true;
+        StateHasChanged();
+        try
+        {
+            var url = $"/api/alerts?page={_page}&pageSize={_pageSize}" +
+                      $"&search={Uri.EscapeDataString(_search)}" +
+                      $"&status={_statusFilter}&severity={_severityFilter}&threatCategory={_categoryFilter}" +
+                      (_unassignedOnly ? "&unassigned=true" : "");
+            var result = await Http.GetFromJsonAsync<PagedResult<AlertDto>>(url);
+            if (result != null)
+            {
+                _alerts = result.data;
+                _total = result.total;
+                _totalPages = (int)Math.Ceiling(_total / (double)_pageSize);
+            }
+            try
+            {
+                var summary = await Http.GetFromJsonAsync<AlertSummaryDto>("/api/alerts/summary");
+                if (summary != null) { _open = summary.newAlerts; _critical = summary.critical; }
+            }
+            catch { }
+        }
+        catch { _alerts = new(); }
+        finally { _loading = false; }
+    }
+
+    private async Task SelectAlert(AlertDto alert)
+    {
+        _selectedAlert = alert;
+        _detailAlert = null;
+        StateHasChanged();
+        try { _detailAlert = await Http.GetFromJsonAsync<AlertDetailDto>($"/api/alerts/{alert.id}"); }
+        catch { _detailAlert = null; }
+        StateHasChanged();
+    }
+
+    private void CloseDetail() { _selectedAlert = null; _detailAlert = null; _newComment = string.Empty; }
+    private void OpenResolve(AlertDto alert) { _resolvingAlert = alert; _resolveNotes = string.Empty; }
+
+    private async Task AcknowledgeAlert(long id)
+    {
+        try { await Http.PostAsync($"/api/alerts/{id}/acknowledge", null); } catch { }
+        await LoadAlerts();
+        try { if (_detailAlert?.id == id) _detailAlert = await Http.GetFromJsonAsync<AlertDetailDto>($"/api/alerts/{id}"); } catch { }
+        StateHasChanged();
+    }
+
+    private async Task ResolveAlert()
+    {
+        if (_resolvingAlert == null) return;
+        try { await Http.PostAsJsonAsync($"/api/alerts/{_resolvingAlert.id}/resolve", new { notes = _resolveNotes }); } catch { }
+        _resolvingAlert = null;
+        await LoadAlerts();
+        try { if (_detailAlert != null) _detailAlert = await Http.GetFromJsonAsync<AlertDetailDto>($"/api/alerts/{_detailAlert.id}"); } catch { }
+        StateHasChanged();
+    }
+
+    private async Task MarkFalsePositive(long id)
+    {
+        try { await Http.PostAsync($"/api/alerts/{id}/false-positive", null); } catch { }
+        await LoadAlerts();
+        try { if (_detailAlert?.id == id) _detailAlert = await Http.GetFromJsonAsync<AlertDetailDto>($"/api/alerts/{id}"); } catch { }
+        StateHasChanged();
+    }
+
+    private async Task AddComment()
+    {
+        if (string.IsNullOrWhiteSpace(_newComment) || _detailAlert == null) return;
+        try { await Http.PostAsJsonAsync($"/api/alerts/{_detailAlert.id}/comments", new { Content = _newComment }); } catch { }
+        _newComment = string.Empty;
+        try { _detailAlert = await Http.GetFromJsonAsync<AlertDetailDto>($"/api/alerts/{_detailAlert.id}"); } catch { }
+        StateHasChanged();
+    }
+
+    private System.Threading.Timer? _searchTimer;
+    private void OnSearchChanged(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? string.Empty;
+        _searchTimer?.Dispose();
+        _searchTimer = new System.Threading.Timer(_ =>
+        {
+            _ = InvokeAsync(async () => { _page = 1; await LoadAlerts(); });
+        }, null, 300, Timeout.Infinite);
+    }
+
+    private void ClearFilters()
+    {
+        _search = string.Empty; _statusFilter = string.Empty;
+        _severityFilter = string.Empty; _categoryFilter = string.Empty; _unassignedOnly = false;
+        _ = LoadAlerts();
+    }
+
+    private async Task PrevPage() { if (_page > 1) { _page--; await LoadAlerts(); } }
+    private async Task NextPage() { if (_page < _totalPages) { _page++; await LoadAlerts(); } }
+
+    private string FormatTime(DateTimeOffset t) => t.ToLocalTime().ToString("MM-dd HH:mm:ss");
+    private string FormatCategory(string? cat) => cat switch
+    {
+        "BruteForce" => "Brute Force", "LateralMovement" => "Lateral Movement",
+        "PrivilegeEscalation" => "Priv. Escalation", "PowerShellAbuse" => "PowerShell",
+        "DefenseEvasion" => "Defense Evasion", "CredentialDumping" => "Cred. Dumping",
+        "MalwareDetection" => "Malware", _ => cat ?? "—"
+    };
+
+    public void Dispose() { _searchTimer?.Dispose(); _autoRefreshTimer?.Dispose(); }
+
+    record PagedResult<T>(int total, int page, int pageSize, List<T> data);
+    record AlertDto(long id, string title, string severity, string? computerHostname, string? threatCategory,
+        string status, string? assignedTo, string? mitreTechniqueId, DateTimeOffset createdAt);
+    record AlertDetailDto(long id, string title, string severity, long computerId, string? threatCategory,
+        string status, string? assignedTo, string? mitreTechniqueId, string? mitreTactic,
+        DateTimeOffset createdAt, int relatedEventCount, string? aiRecommendedActions,
+        List<CommentDto> comments, ComputerRef? computer);
+    record ComputerRef(long id, string hostname);
+    record CommentDto(long id, string content, string author, DateTimeOffset createdAt);
+    record AlertSummaryDto(int newAlerts, int critical, int high, int unassigned);
+}

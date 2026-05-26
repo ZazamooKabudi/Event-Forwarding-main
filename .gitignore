@@ -1,0 +1,34 @@
+# Build outputs
+bin/
+obj/
+
+# User-specific files
+*.user
+*.suo
+.vs/
+*.userprefs
+
+# Secrets & local config
+appsettings.Local.json
+appsettings.Production.json
+secrets.json
+*.pfx
+*.p12
+
+# Database files
+
+# Logs
+logs/
+*.log
+
+# .NET publish output
+*.pdb
+
+# NuGet
+*.nupkg
+.nuget/
+
+# OS
+.DS_Store
+Thumbs.db
+

@@ -1,0 +1,436 @@
+@page "/computers"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@implements IDisposable
+@inject HttpClient Http
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Computer Inventory - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Computer Inventory</h1>
+        <p class="page-subtitle">@_total systems managed · Last scan: @_lastScan</p>
+    </div>
+    <div class="flex gap-8" style="align-items:center">
+        <span style="font-size:12px;color:var(--text-muted)">Auto-refresh in @_countdown s</span>
+        <button class="btn btn-secondary" @onclick="ShowImportDialog">⤴ Import CSV</button>
+        <button class="btn btn-primary" @onclick="ShowAddDialog">+ Add Computer</button>
+    </div>
+</div>
+
+<!-- Filters -->
+<div class="filters-bar">
+    <div class="search-bar" style="flex:2;min-width:200px">
+        <span class="search-icon">🔍</span>
+        <input class="search-input"
+               placeholder="Search hostname, IP, domain..."
+               value="@_searchTerm"
+               @oninput="OnSearchChanged" />
+    </div>
+
+    <select class="form-control" style="width:150px" @bind="_statusFilter" @bind:after="LoadComputers">
+        <option value="">All Statuses</option>
+        <option value="Online">Online</option>
+        <option value="Offline">Offline</option>
+        <option value="Unknown">Unknown</option>
+    </select>
+
+    <select class="form-control" style="width:160px" @bind="_collectionFilter" @bind:after="LoadComputers">
+        <option value="">All Collection</option>
+        <option value="Active">Active</option>
+        <option value="Error">Error</option>
+        <option value="Paused">Paused</option>
+        <option value="Disabled">Disabled</option>
+    </select>
+
+    <select class="form-control" style="width:140px" @bind="_groupFilter" @bind:after="LoadComputers">
+        <option value="">All Groups</option>
+        @foreach (var group in _groups)
+        {
+            <option value="@group">@group</option>
+        }
+    </select>
+
+    <button class="btn btn-secondary btn-sm" @onclick="LoadComputers">⟳ Refresh</button>
+</div>
+
+<!-- Stats Row -->
+<div class="stat-grid" style="grid-template-columns:repeat(5,1fr);margin-bottom:16px">
+    <div class="stat-card">
+        <div class="stat-label">TOTAL</div>
+        <div class="stat-value">@_total</div>
+    </div>
+    <div class="stat-card success">
+        <div class="stat-label">ONLINE</div>
+        <div class="stat-value success">@_onlineCount</div>
+    </div>
+    <div class="stat-card critical">
+        <div class="stat-label">OFFLINE</div>
+        <div class="stat-value critical">@_offlineCount</div>
+    </div>
+    <div class="stat-card">
+        <div class="stat-label">COLLECTING</div>
+        <div class="stat-value accent">@_collectingCount</div>
+    </div>
+    <div class="stat-card high">
+        <div class="stat-label">HIGH RISK</div>
+        <div class="stat-value high">@_highRiskCount</div>
+    </div>
+</div>
+
+<!-- Computers Table -->
+<div class="card" style="padding:0">
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center">
+            <div class="cyber-loader" style="margin:0 auto 12px"></div>
+            <span class="text-muted">Loading inventory...</span>
+        </div>
+    }
+    else if (!_computers.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">🖥</div>
+            <div class="empty-title">No Computers Found</div>
+            <div class="empty-desc">Add computers manually or configure Active Directory auto-discovery</div>
+            <button class="btn btn-primary" @onclick="ShowAddDialog">+ Add First Computer</button>
+        </div>
+    }
+    else
+    {
+        <div style="overflow-x:auto">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th style="width:30px">
+                            <input type="checkbox" @bind="_selectAll" @bind:after="ToggleSelectAll" />
+                        </th>
+                        <th @onclick='() => Sort("hostname")'>HOSTNAME ⇅</th>
+                        <th>STATUS</th>
+                        <th>PING</th>
+                        <th>COLLECTION</th>
+                        <th>RISK</th>
+                        <th>OS</th>
+                        <th>DOMAIN</th>
+                        <th>LAST SEEN</th>
+                        <th>ALERTS</th>
+                        <th>ACTIONS</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var comp in _computers)
+                    {
+                        <tr class="@(comp.criticalAlertCount > 0 ? "alerting" : "")">
+                            <td><input type="checkbox"
+                                       checked="@_selectedIds.Contains(comp.id)"
+                                       @onchange="e => { if ((bool)e.Value!) _selectedIds.Add(comp.id); else _selectedIds.Remove(comp.id); }" /></td>
+                            <td>
+                                <div class="flex gap-8" style="align-items:center">
+                                    <span class="computer-status">
+                                        <span class="status-@comp.status.ToLower()" title="@comp.status">●</span>
+                                    </span>
+                                    <div>
+                                        <div class="mono" style="font-size:13px;font-weight:600">
+                                            <a href="/computers/@comp.id" style="color:var(--text-primary);text-decoration:none">
+                                                @comp.hostname
+                                            </a>
+                                        </div>
+                                        @if (!string.IsNullOrEmpty(comp.ipAddress))
+                                        {
+                                            <div style="font-size:11px;color:var(--text-muted)" class="mono">@comp.ipAddress</div>
+                                        }
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="severity-badge severity-@GetStatusClass(comp.status)">
+                                    @comp.status
+                                </span>
+                            </td>
+                            <td>
+                                <div class="tooltip-container">
+                                    <span class="ping-@comp.pingStatus.ToLower()">
+                                        @GetPingIcon(comp.pingStatus)
+                                        @if (comp.lastPingLatencyMs.HasValue)
+                                        {
+                                            <span class="mono" style="font-size:11px"> @comp.lastPingLatencyMs.Value.ToString("F0")ms</span>
+                                        }
+                                    </span>
+                                    <div class="tooltip-text">
+                                        WinRM: @(comp.winRmAvailable ? "✓" : "✗") · WMI: @(comp.wmiAvailable ? "✓" : "✗")
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="severity-badge @GetCollectionClass(comp.collectionState)">
+                                    @comp.collectionState
+                                </span>
+                            </td>
+                            <td>
+                                <span class="risk-score risk-@GetRiskClass(comp.riskScore)">
+                                    @comp.riskScore.ToString("F1")
+                                </span>
+                            </td>
+                            <td class="text-muted truncate" style="max-width:150px" title="@comp.operatingSystem">
+                                @ShortOs(comp.operatingSystem)
+                            </td>
+                            <td class="mono text-muted" style="font-size:12px">@comp.domain</td>
+                            <td class="text-muted mono" style="font-size:12px">@FormatTime(comp.lastSeenAt)</td>
+                            <td>
+                                @if (comp.criticalAlertCount > 0)
+                                {
+                                    <span class="badge badge-critical">@comp.criticalAlertCount C</span>
+                                }
+                                @if (comp.alertCount > comp.criticalAlertCount)
+                                {
+                                    <span class="badge badge-high" style="margin-left:4px">@(comp.alertCount - comp.criticalAlertCount)</span>
+                                }
+                            </td>
+                            <td>
+                                <div class="flex gap-8">
+                                    <button class="btn btn-secondary btn-xs" @onclick='() => Nav.NavigateTo($"/computers/{comp.id}")'>View</button>
+                                    <button class="btn btn-secondary btn-xs" @onclick="() => TriggerCollection(comp.id)" title="Trigger collection now">⟳</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Pagination -->
+        <div class="pagination" style="padding:12px 16px">
+            <span class="text-muted">Showing @((_page-1)*_pageSize+1)–@Math.Min(_page*_pageSize, _total) of @_total</span>
+            <div class="page-controls">
+                <button class="page-btn" @onclick="PrevPage" disabled="@(_page <= 1)">← Prev</button>
+                @for (int p = Math.Max(1, _page - 2); p <= Math.Min(_totalPages, _page + 2); p++)
+                {
+                    var pageNum = p;
+                    <button class="page-btn @(pageNum == _page ? "active" : "")" @onclick="() => GoToPage(pageNum)">@p</button>
+                }
+                <button class="page-btn" @onclick="NextPage" disabled="@(_page >= _totalPages)">Next →</button>
+            </div>
+        </div>
+    }
+</div>
+
+@if (_showAddDialog)
+{
+    <div class="modal-overlay" @onclick="CloseDialogs">
+        <div class="modal" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">Add Computer</h3>
+                <button class="modal-close" @onclick="CloseDialogs">✕</button>
+            </div>
+            <div class="form-group">
+                <label class="form-label">HOSTNAME *</label>
+                <input class="form-control" @bind="_addHostname" placeholder="DESKTOP-01 or server.domain.com" />
+            </div>
+            <div class="form-group">
+                <label class="form-label">IP ADDRESS</label>
+                <input class="form-control" @bind="_addIp" placeholder="192.168.1.100" />
+            </div>
+            <div class="form-group">
+                <label class="form-label">DOMAIN</label>
+                <input class="form-control" @bind="_addDomain" placeholder="CORP.LOCAL" />
+            </div>
+            <div class="form-group">
+                <label class="form-label">GROUP</label>
+                <input class="form-control" @bind="_addGroup" placeholder="Servers / Workstations / OT" />
+            </div>
+            <div class="form-group">
+                <label class="form-label">NOTES</label>
+                <textarea class="form-control" @bind="_addNotes" rows="3" placeholder="Optional notes..."></textarea>
+            </div>
+            @if (!string.IsNullOrEmpty(_addError))
+            {
+                <div class="login-error">@_addError</div>
+            }
+            <div class="flex gap-8" style="justify-content:flex-end">
+                <button class="btn btn-secondary" @onclick="CloseDialogs">Cancel</button>
+                <button class="btn btn-primary" @onclick="AddComputer">Add Computer</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<ComputerDto> _computers = new();
+    private bool _loading = true;
+    private bool _selectAll;
+    private HashSet<long> _selectedIds = new();
+    private List<string> _groups = new();
+
+    private string _searchTerm = string.Empty;
+    private string _statusFilter = string.Empty;
+    private string _collectionFilter = string.Empty;
+    private string _groupFilter = string.Empty;
+    private string _sortBy = "hostname";
+
+    private int _page = 1;
+    private int _pageSize = 50;
+    private int _total;
+    private int _totalPages;
+    private int _onlineCount, _offlineCount, _collectingCount, _highRiskCount;
+    private string _lastScan = "Never";
+
+    private bool _showAddDialog;
+    private string _addHostname = string.Empty, _addIp = string.Empty, _addDomain = string.Empty;
+    private string _addGroup = string.Empty, _addNotes = string.Empty, _addError = string.Empty;
+    private System.Threading.Timer? _autoRefreshTimer;
+    private int _countdown = 30;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadComputers();
+        await LoadGroups();
+        _autoRefreshTimer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                _countdown--;
+                if (_countdown <= 0)
+                {
+                    _countdown = 30;
+                    if (!_showAddDialog)
+                        await LoadComputers();
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, 1000, 1000);
+    }
+
+    private async Task LoadComputers()
+    {
+        _loading = true;
+        try
+        {
+            var url = $"/api/computers?page={_page}&pageSize={_pageSize}" +
+                      $"&search={Uri.EscapeDataString(_searchTerm)}" +
+                      $"&status={_statusFilter}&collectionState={_collectionFilter}&group={_groupFilter}";
+
+            var result = await Http.GetFromJsonAsync<PagedResult<ComputerDto>>(url);
+            if (result != null)
+            {
+                _computers = result.data;
+                _total = result.total;
+                _totalPages = (int)Math.Ceiling(_total / (double)_pageSize);
+                _onlineCount = _computers.Count(c => c.status == "Online");
+                _offlineCount = _computers.Count(c => c.status == "Offline");
+                _collectingCount = _computers.Count(c => c.collectionState == "Active");
+                _highRiskCount = _computers.Count(c => c.riskScore >= 7.0);
+            }
+            _lastScan = DateTimeOffset.Now.ToString("HH:mm:ss");
+        }
+        catch { _computers = new(); }
+        finally { _loading = false; }
+    }
+
+    private async Task LoadGroups()
+    {
+        try
+        {
+            var result = await Http.GetFromJsonAsync<List<GroupDto>>("/api/computers/groups");
+            _groups = result?.Select(g => g.name).ToList() ?? new();
+        }
+        catch { _groups = new(); }
+    }
+
+    private System.Threading.Timer? _searchTimer;
+    private void OnSearchChanged(ChangeEventArgs e)
+    {
+        _searchTerm = e.Value?.ToString() ?? string.Empty;
+        _searchTimer?.Dispose();
+        _searchTimer = new System.Threading.Timer(async _ =>
+        {
+            _page = 1;
+            await LoadComputers();
+            await InvokeAsync(StateHasChanged);
+        }, null, 300, Timeout.Infinite);
+    }
+
+    private async Task TriggerCollection(long id)
+    {
+        await Http.PostAsync($"/api/computers/{id}/collect", null);
+        await JS.InvokeVoidAsync("WEFToast.success", "Collection triggered");
+    }
+
+    private async Task AddComputer()
+    {
+        _addError = string.Empty;
+        if (string.IsNullOrWhiteSpace(_addHostname)) { _addError = "Hostname required"; return; }
+
+        var body = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            hostname = _addHostname,
+            ipAddress = _addIp,
+            domain = _addDomain,
+            groupName = _addGroup,
+            notes = _addNotes
+        });
+
+        var response = await Http.PostAsync("/api/computers",
+            new StringContent(body, System.Text.Encoding.UTF8, "application/json"));
+
+        if (response.IsSuccessStatusCode)
+        {
+            CloseDialogs();
+            await LoadComputers();
+            await JS.InvokeVoidAsync("WEFToast.success", $"Computer {_addHostname} added");
+        }
+        else
+        {
+            _addError = $"Failed: {response.StatusCode}";
+        }
+    }
+
+    private void ShowAddDialog() { _showAddDialog = true; _addHostname = _addIp = _addDomain = _addGroup = _addNotes = _addError = string.Empty; }
+    private void ShowImportDialog() { }
+    private void CloseDialogs() { _showAddDialog = false; }
+    private void ToggleSelectAll() { _selectedIds = _selectAll ? _computers.Select(c => c.id).ToHashSet() : new(); }
+    private void Sort(string field) { _sortBy = field; }
+    private async Task PrevPage() { if (_page > 1) { _page--; await LoadComputers(); } }
+    private async Task NextPage() { if (_page < _totalPages) { _page++; await LoadComputers(); } }
+    private async Task GoToPage(int p) { _page = p; await LoadComputers(); }
+
+    private string GetStatusClass(string status) => status switch
+    {
+        "Online" => "success",
+        "Offline" => "critical",
+        "Degraded" => "medium",
+        _ => "informational"
+    };
+
+    private string GetCollectionClass(string state) => state switch
+    {
+        "Active" => "severity-success",
+        "Error" => "severity-critical",
+        "Paused" => "severity-medium",
+        "Disabled" => "severity-informational",
+        _ => "severity-informational"
+    };
+
+    private string GetPingIcon(string status) => status switch
+    {
+        "Reachable" => "✓",
+        "Unreachable" => "✗",
+        "Timeout" => "⏱",
+        _ => "?"
+    };
+
+    private string GetRiskClass(double risk) => risk >= 8 ? "critical" : risk >= 6 ? "high" : risk >= 4 ? "medium" : "low";
+    private string ShortOs(string? os) => os?.Replace("Windows ", "Win ")?.Replace(" Server", " Srv") ?? "-";
+    private string FormatTime(DateTimeOffset? t) => t.HasValue ? t.Value.ToLocalTime().ToString("MM/dd HH:mm") : "Never";
+
+    public void Dispose() { _searchTimer?.Dispose(); _autoRefreshTimer?.Dispose(); }
+
+    // DTOs
+    record PagedResult<T>(int total, int page, int pageSize, List<T> data);
+    record ComputerDto(long id, string hostname, string? ipAddress, string? domain, string? operatingSystem,
+        string status, string pingStatus, string collectionState, double? lastPingLatencyMs,
+        bool winRmAvailable, bool wmiAvailable, double riskScore, int alertCount, int criticalAlertCount,
+        DateTimeOffset? lastSeenAt, DateTimeOffset? lastSuccessfulCollectionAt);
+    record GroupDto(string name, int count);
+}

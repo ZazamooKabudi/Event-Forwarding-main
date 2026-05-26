@@ -1,0 +1,168 @@
+@page "/dashboards/risk-heatmap"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@inject HttpClient Http
+@implements IDisposable
+
+<PageTitle>Risk Heatmap - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Risk Heatmap</h1>
+        <p class="page-subtitle">Visual risk distribution across your environment</p>
+    </div>
+    <div style="display:flex;align-items:center;gap:16px">
+        <div style="font-size:12px;color:var(--text-muted)">Auto-refresh in @_countdown s</div>
+        <select class="form-control" style="width:140px" @bind="_groupBy" @bind:after="LoadData">
+            <option value="host">By Host</option>
+            <option value="ou">By OU</option>
+            <option value="domain">By Domain</option>
+        </select>
+    </div>
+</div>
+
+<!-- Risk Legend -->
+<div style="display:flex;align-items:center;gap:16px;margin-bottom:20px;padding:12px 16px;background:var(--bg-card);border-radius:8px;border:1px solid var(--border)">
+    <span style="font-size:13px;color:var(--text-muted)">Risk Level:</span>
+    @foreach (var (label, color, range) in _legend)
+    {
+        <div style="display:flex;align-items:center;gap:6px">
+            <div style="width:16px;height:16px;background:@color;border-radius:3px"></div>
+            <span style="font-size:12px">@label (@range)</span>
+        </div>
+    }
+</div>
+
+@if (_loading)
+{
+    <div style="padding:60px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+}
+else if (_cells.Any())
+{
+    <!-- Heatmap Grid -->
+    <div class="card">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px">
+            @foreach (var cell in _cells.OrderByDescending(c => c.riskScore))
+            {
+                <div class="heatmap-cell @GetRiskClass(cell.riskScore)"
+                     style="padding:12px;border-radius:8px;cursor:pointer;transition:transform 0.15s"
+                     title="@cell.label — Risk: @cell.riskScore | Alerts: @cell.alertCount | Events: @cell.eventCount"
+                     @onclick="() => _selectedCell = cell">
+                    <div style="font-size:11px;font-family:monospace;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        @cell.label
+                    </div>
+                    <div style="font-size:22px;font-weight:700;line-height:1">@cell.riskScore</div>
+                    <div style="font-size:10px;margin-top:4px;opacity:0.8">
+                        @cell.alertCount alerts · @cell.eventCount events
+                    </div>
+                    @if (!cell.isOnline)
+                    {
+                        <div style="font-size:10px;margin-top:2px;opacity:0.7">OFFLINE</div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    <!-- Selected Cell Detail -->
+    @if (_selectedCell != null)
+    {
+        <div class="card" style="margin-top:16px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+                <h3 style="margin:0;font-size:16px">@_selectedCell.label</h3>
+                <button class="btn btn-secondary btn-sm" @onclick="() => _selectedCell = null">✕</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px">
+                <div>
+                    <div class="form-label">RISK SCORE</div>
+                    <div style="font-size:28px;font-weight:700;color:@GetRiskColorHex(_selectedCell.riskScore)">@_selectedCell.riskScore</div>
+                </div>
+                <div><div class="form-label">OPEN ALERTS</div><div style="font-size:20px;font-weight:600">@_selectedCell.alertCount</div></div>
+                <div><div class="form-label">EVENTS (24h)</div><div style="font-size:20px;font-weight:600">@_selectedCell.eventCount</div></div>
+                <div><div class="form-label">STATUS</div><div style="font-size:15px;color:@(_selectedCell.isOnline ? "var(--accent-low)" : "var(--accent-critical)")">@(_selectedCell.isOnline ? "Online" : "Offline")</div></div>
+            </div>
+        </div>
+    }
+
+    <!-- Summary Stats -->
+    <div class="stats-grid" style="margin-top:16px">
+        <div class="stat-card" style="border-color:var(--accent-critical)">
+            <div class="stat-label">CRITICAL RISK ≥80</div>
+            <div class="stat-value" style="color:var(--accent-critical)">@_cells.Count(c => c.riskScore >= 80)</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-warning)">
+            <div class="stat-label">HIGH RISK 60-79</div>
+            <div class="stat-value" style="color:var(--accent-warning)">@_cells.Count(c => c.riskScore is >= 60 and < 80)</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-medium)">
+            <div class="stat-label">MEDIUM RISK 40-59</div>
+            <div class="stat-value" style="color:var(--accent-medium)">@_cells.Count(c => c.riskScore is >= 40 and < 60)</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-low)">
+            <div class="stat-label">LOW RISK &lt;40</div>
+            <div class="stat-value" style="color:var(--accent-low)">@_cells.Count(c => c.riskScore < 40)</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">AVERAGE RISK</div>
+            <div class="stat-value">@(_cells.Any() ? (int)_cells.Average(c => c.riskScore) : 0)</div>
+        </div>
+    </div>
+}
+else if (!_loading)
+{
+    <div class="empty-state">
+        <div class="empty-icon">🗺</div>
+        <div class="empty-title">No Data</div>
+        <div class="empty-desc">Add computers to see risk heatmap data</div>
+    </div>
+}
+
+@code {
+    private List<HeatmapCell> _cells = new();
+    private HeatmapCell? _selectedCell;
+    private bool _loading = true;
+    private string _groupBy = "host";
+    private System.Threading.Timer? _timer;
+    private int _countdown = 30;
+
+    private readonly (string label, string color, string range)[] _legend =
+    {
+        ("Critical", "#ff1744", "80-100"),
+        ("High", "#ff6b35", "60-79"),
+        ("Medium", "#ffd600", "40-59"),
+        ("Low", "#00e676", "0-39")
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadData();
+        _timer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                _countdown--;
+                if (_countdown <= 0) { _countdown = 30; await LoadData(); }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, 1000, 1000);
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            var result = await Http.GetFromJsonAsync<List<HeatmapCell>>($"/api/dashboard/risk-heatmap?groupBy={_groupBy}");
+            _cells = result ?? new();
+        }
+        catch { _cells = new(); }
+        finally { _loading = false; }
+    }
+
+    public void Dispose() => _timer?.Dispose();
+
+    private string GetRiskClass(int score) => score >= 80 ? "risk-critical" : score >= 60 ? "risk-high" : score >= 40 ? "risk-medium" : "risk-low";
+    private string GetRiskColorHex(int score) => score >= 80 ? "#ff1744" : score >= 60 ? "#ff6b35" : score >= 40 ? "#ffd600" : "#00e676";
+
+    record HeatmapCell(string label, int riskScore, int alertCount, int eventCount, bool isOnline);
+}

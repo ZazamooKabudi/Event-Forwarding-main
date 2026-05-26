@@ -1,0 +1,159 @@
+@page "/dashboards/user-activity"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@inject HttpClient Http
+@implements IDisposable
+
+<PageTitle>User Activity - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">User Activity</h1>
+        <p class="page-subtitle">Authentication events · Account changes · Privileged access</p>
+    </div>
+    <div style="font-size:12px;color:var(--text-muted)">Auto-refresh in @_countdown s</div>
+</div>
+
+@if (_loading)
+{
+    <div style="padding:60px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+}
+else if (_data != null)
+{
+    <div class="stats-grid" style="margin-bottom:20px">
+        <div class="stat-card"><div class="stat-label">LOGON EVENTS (24h)</div><div class="stat-value">@_data.totalLogons</div></div>
+        <div class="stat-card" style="border-color:var(--accent-critical)">
+            <div class="stat-label">FAILED LOGONS</div>
+            <div class="stat-value" style="color:var(--accent-critical)">@_data.failedLogons</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-warning)">
+            <div class="stat-label">PRIVILEGED LOGONS</div>
+            <div class="stat-value" style="color:var(--accent-warning)">@_data.privilegedLogons</div>
+        </div>
+        <div class="stat-card"><div class="stat-label">UNIQUE USERS</div><div class="stat-value">@_data.uniqueUsers</div></div>
+        <div class="stat-card"><div class="stat-label">ACCOUNT CHANGES</div><div class="stat-value">@_data.accountChanges</div></div>
+        <div class="stat-card" style="border-color:var(--accent-critical)">
+            <div class="stat-label">LOCKED ACCOUNTS</div>
+            <div class="stat-value" style="color:var(--accent-critical)">@_data.lockedAccounts</div>
+        </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px">
+        <!-- Top Users by Failed Logons -->
+        <div class="card">
+            <h3 class="card-title">Top Failed Logon Accounts</h3>
+            <table class="data-table" style="margin:-4px">
+                <thead><tr><th>USERNAME</th><th>FAILURES</th><th>HOSTS</th><th>LAST ATTEMPT</th></tr></thead>
+                <tbody>
+                    @foreach (var u in _data.topFailedUsers)
+                    {
+                        <tr>
+                            <td class="mono" style="font-size:12px;color:var(--accent-warning)">@u.username</td>
+                            <td class="mono" style="color:var(--accent-critical)">@u.failCount</td>
+                            <td class="mono">@u.hostCount</td>
+                            <td class="mono" style="font-size:11px">@u.lastAttempt.ToLocalTime().ToString("MM-dd HH:mm")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Top Logon Source IPs -->
+        <div class="card">
+            <h3 class="card-title">Top Source IPs (Failed Logons)</h3>
+            <table class="data-table" style="margin:-4px">
+                <thead><tr><th>IP ADDRESS</th><th>FAILURES</th><th>TARGETS</th><th>LAST SEEN</th></tr></thead>
+                <tbody>
+                    @foreach (var ip in _data.topFailedIps)
+                    {
+                        <tr>
+                            <td class="mono" style="font-size:12px;color:var(--accent-critical)">@ip.ipAddress</td>
+                            <td class="mono" style="color:var(--accent-critical)">@ip.failCount</td>
+                            <td class="mono">@ip.targetCount</td>
+                            <td class="mono" style="font-size:11px">@ip.lastSeen.ToLocalTime().ToString("MM-dd HH:mm")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+        <!-- Recent Privileged Logons -->
+        <div class="card">
+            <h3 class="card-title">Recent Privileged Access (4672)</h3>
+            <table class="data-table" style="margin:-4px">
+                <thead><tr><th>TIME</th><th>USER</th><th>HOST</th></tr></thead>
+                <tbody>
+                    @foreach (var e in _data.recentPrivilegedLogons)
+                    {
+                        <tr>
+                            <td class="mono" style="font-size:11px">@e.timeCreated.ToLocalTime().ToString("MM-dd HH:mm")</td>
+                            <td class="mono" style="font-size:12px;color:var(--accent-warning)">@e.username</td>
+                            <td class="mono" style="font-size:12px">@e.hostname</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Account Management Events -->
+        <div class="card">
+            <h3 class="card-title">Recent Account Changes</h3>
+            <table class="data-table" style="margin:-4px">
+                <thead><tr><th>TIME</th><th>EVENT</th><th>TARGET</th><th>BY</th></tr></thead>
+                <tbody>
+                    @foreach (var e in _data.recentAccountChanges)
+                    {
+                        <tr>
+                            <td class="mono" style="font-size:11px">@e.timeCreated.ToLocalTime().ToString("MM-dd HH:mm")</td>
+                            <td class="mono" style="font-size:12px;color:var(--accent)">@e.eventId</td>
+                            <td class="mono" style="font-size:12px">@e.targetUser</td>
+                            <td style="font-size:12px">@e.subjectUser</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@code {
+    private UserActivityData? _data;
+    private bool _loading = true;
+    private System.Threading.Timer? _timer;
+    private int _countdown = 30;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadData();
+        _timer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                _countdown--;
+                if (_countdown <= 0) { _countdown = 30; await LoadData(); }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, 1000, 1000);
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try { _data = await Http.GetFromJsonAsync<UserActivityData>("/api/dashboard/user-activity"); }
+        catch { _data = null; }
+        finally { _loading = false; }
+    }
+
+    public void Dispose() => _timer?.Dispose();
+
+    record UserActivityData(int totalLogons, int failedLogons, int privilegedLogons, int uniqueUsers,
+        int accountChanges, int lockedAccounts,
+        List<FailedUser> topFailedUsers, List<FailedIp> topFailedIps,
+        List<PrivLogon> recentPrivilegedLogons, List<AccountEvent> recentAccountChanges);
+    record FailedUser(string username, int failCount, int hostCount, DateTimeOffset lastAttempt);
+    record FailedIp(string ipAddress, int failCount, int targetCount, DateTimeOffset lastSeen);
+    record PrivLogon(DateTimeOffset timeCreated, string username, string hostname);
+    record AccountEvent(DateTimeOffset timeCreated, int eventId, string? targetUser, string? subjectUser);
+}

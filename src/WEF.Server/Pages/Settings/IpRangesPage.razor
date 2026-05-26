@@ -1,0 +1,296 @@
+@page "/settings/ip-ranges"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "RequireAdmin")]
+@implements IDisposable
+@inject HttpClient Http
+
+<PageTitle>IP Ranges - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">IP Range Discovery</h1>
+        <p class="page-subtitle">Define IP ranges · Automatic host discovery · Ping sweep</p>
+    </div>
+    <div style="display:flex;gap:8px">
+        <button class="btn btn-secondary" @onclick="TriggerScan" disabled="@(_scanning || _triggering)">
+            @if (_triggering) { <span>Triggering...</span> } else { <span>⟳ Scan Now</span> }
+        </button>
+        <button class="btn btn-primary" @onclick="() => _showAddForm = true">+ Add Range</button>
+    </div>
+</div>
+
+<!-- Scan Status Banner -->
+@if (_scanning)
+{
+    <div style="background:rgba(0,212,255,0.1);border:1px solid rgba(0,212,255,0.3);border-radius:8px;padding:12px 16px;margin-bottom:16px;display:flex;align-items:center;gap:12px">
+        <div class="cyber-loader" style="width:16px;height:16px;margin:0"></div>
+        <span style="color:var(--accent)">Scanning in progress... Discovering hosts on configured IP ranges.</span>
+    </div>
+}
+else if (_lastScanAt != null)
+{
+    <div style="background:rgba(0,255,136,0.05);border:1px solid rgba(0,255,136,0.2);border-radius:8px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:var(--text-secondary)">
+        Last scan: <span class="mono">@_lastScanAt</span> · <span style="color:var(--accent)">@_lastDiscovered new host(s) discovered</span>
+    </div>
+}
+
+<!-- Scan Configuration -->
+<div class="card" style="margin-bottom:20px">
+    <h3 class="card-title">Auto-Discovery Settings</h3>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:end">
+        <div>
+            <label class="form-label">Auto Scan</label>
+            <select class="form-control" @bind="_autoScanStr" style="width:100%">
+                <option value="true">Enabled</option>
+                <option value="false">Disabled</option>
+            </select>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px">Automatically scan ranges on schedule</div>
+        </div>
+        <div>
+            <label class="form-label">Scan Interval (minutes)</label>
+            <input class="form-control" type="number" @bind="_scanInterval" min="5" max="1440" style="width:100%" />
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px">How often to scan. Default: 60 min</div>
+        </div>
+        <div style="grid-column:1/-1">
+            <button class="btn btn-secondary btn-sm" @onclick="SaveConfig" disabled="@_savingConfig">
+                @(_savingConfig ? "Saving..." : "Save Config")
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- IP Ranges List -->
+<div class="card">
+    <div class="card-header">
+        <div>
+            <div class="card-title">Configured IP Ranges</div>
+            <div class="card-subtitle">Hosts are discovered by ICMP ping. New hosts are added automatically to the computer inventory.</div>
+        </div>
+    </div>
+
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+    }
+    else if (!_ranges.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">🌐</div>
+            <div class="empty-title">No IP Ranges Configured</div>
+            <div class="empty-desc">Add IP ranges to enable automatic host discovery via ping sweep</div>
+        </div>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Range</th>
+                    <th>Format</th>
+                    <th>Est. Hosts</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var range in _ranges)
+                {
+                    <tr>
+                        <td class="mono" style="color:var(--accent)">@range</td>
+                        <td style="font-size:12px;color:var(--text-muted)">@GetRangeFormat(range)</td>
+                        <td class="mono">@GetEstimatedHosts(range)</td>
+                        <td style="text-align:right">
+                            <button class="btn btn-secondary btn-xs" @onclick="() => RemoveRange(range)">Remove</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+<!-- Add Range Modal -->
+@if (_showAddForm)
+{
+    <div class="modal-overlay" @onclick="() => _showAddForm = false">
+        <div class="modal" style="max-width:500px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">Add IP Range</h3>
+                <button class="modal-close" @onclick="() => _showAddForm = false">✕</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:16px">
+                <div>
+                    <label class="form-label">IP Range *</label>
+                    <input class="form-control" @bind="_newRange" placeholder="e.g. 192.168.1.0/24" style="width:100%" />
+                    <div style="font-size:12px;color:var(--text-muted);margin-top:6px">
+                        Supported formats:<br/>
+                        • CIDR: <span class="mono">192.168.1.0/24</span><br/>
+                        • Range: <span class="mono">192.168.1.1-192.168.1.254</span><br/>
+                        • Single IP: <span class="mono">192.168.1.100</span>
+                    </div>
+                </div>
+
+                @if (!string.IsNullOrEmpty(_addError))
+                {
+                    <div class="alert-message error">@_addError</div>
+                }
+
+                <div style="display:flex;gap:8px">
+                    <button class="btn btn-primary" @onclick="AddRange" disabled="@_adding">
+                        @(_adding ? "Adding..." : "Add Range")
+                    </button>
+                    <button class="btn btn-secondary" @onclick="() => _showAddForm = false">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<string> _ranges = new();
+    private bool _loading = true, _showAddForm, _adding, _savingConfig, _triggering;
+    private bool _scanning;
+    private string _newRange = string.Empty, _addError = string.Empty;
+    private string _autoScanStr = "false";
+    private int _scanInterval = 60;
+    private string? _lastScanAt;
+    private int _lastDiscovered;
+    private System.Threading.Timer? _statusTimer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadData();
+        _statusTimer = new System.Threading.Timer(async _ =>
+        {
+            await RefreshScanStatus();
+            await InvokeAsync(StateHasChanged);
+        }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            var data = await Http.GetFromJsonAsync<IpRangeData>("/api/settings/ip-ranges");
+            if (data != null)
+            {
+                _ranges = data.ranges?.ToList() ?? new();
+                _autoScanStr = data.autoScan ? "true" : "false";
+                _scanInterval = data.scanIntervalMinutes;
+            }
+            await RefreshScanStatus();
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task RefreshScanStatus()
+    {
+        try
+        {
+            var status = await Http.GetFromJsonAsync<ScanStatus>("/api/settings/ip-ranges/last-scan");
+            if (status != null)
+            {
+                _scanning = status.isScanning;
+                _lastDiscovered = status.discovered;
+                if (DateTimeOffset.TryParse(status.lastScanAt, out var dt))
+                    _lastScanAt = dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+                else
+                    _lastScanAt = null;
+            }
+        }
+        catch { }
+    }
+
+    private async Task AddRange()
+    {
+        if (string.IsNullOrWhiteSpace(_newRange))
+        { _addError = "Range is required"; return; }
+
+        _adding = true; _addError = string.Empty;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync("/api/settings/ip-ranges",
+                new { Range = _newRange.Trim() });
+            if (resp.IsSuccessStatusCode)
+            {
+                _newRange = string.Empty;
+                _showAddForm = false;
+                await LoadData();
+            }
+            else
+            {
+                var err = await resp.Content.ReadFromJsonAsync<ErrorDto>();
+                _addError = err?.error ?? "Failed to add range";
+            }
+        }
+        finally { _adding = false; }
+    }
+
+    private async Task RemoveRange(string range)
+    {
+        await Http.DeleteAsync($"/api/settings/ip-ranges/{Uri.EscapeDataString(range)}");
+        await LoadData();
+    }
+
+    private async Task SaveConfig()
+    {
+        _savingConfig = true;
+        try
+        {
+            await Http.PutAsJsonAsync("/api/settings/ip-ranges/config",
+                new { AutoScan = _autoScanStr == "true", ScanIntervalMinutes = _scanInterval });
+        }
+        finally { _savingConfig = false; }
+    }
+
+    private async Task TriggerScan()
+    {
+        _triggering = true;
+        try
+        {
+            await Http.PostAsync("/api/settings/ip-ranges/scan", null);
+            await Task.Delay(1000);
+            await RefreshScanStatus();
+        }
+        finally { _triggering = false; }
+    }
+
+    private static string GetRangeFormat(string range)
+    {
+        if (range.Contains('/')) return "CIDR";
+        if (range.Contains('-')) return "Range";
+        return "Single IP";
+    }
+
+    private static string GetEstimatedHosts(string range)
+    {
+        if (range.Contains('/'))
+        {
+            var parts = range.Split('/');
+            if (int.TryParse(parts[1], out var prefix))
+            {
+                var count = (int)Math.Pow(2, 32 - prefix) - 2;
+                return count > 0 ? count.ToString("N0") : "1";
+            }
+        }
+        if (range.Contains('-'))
+        {
+            var parts = range.Split('-');
+            if (System.Net.IPAddress.TryParse(parts[0].Trim(), out var start) &&
+                System.Net.IPAddress.TryParse(parts[1].Trim(), out var end))
+            {
+                var startBytes = start.GetAddressBytes();
+                var endBytes = end.GetAddressBytes();
+                var s = (uint)(startBytes[0] << 24 | startBytes[1] << 16 | startBytes[2] << 8 | startBytes[3]);
+                var e = (uint)(endBytes[0] << 24 | endBytes[1] << 16 | endBytes[2] << 8 | endBytes[3]);
+                return e >= s ? (e - s + 1).ToString("N0") : "?";
+            }
+        }
+        return "1";
+    }
+
+    public void Dispose() => _statusTimer?.Dispose();
+
+    record IpRangeData(string[]? ranges, bool autoScan, int scanIntervalMinutes);
+    record ScanStatus(bool isScanning, int discovered, string? lastScanAt);
+    record ErrorDto(string error);
+}

@@ -1,0 +1,465 @@
+@page "/events"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@implements IDisposable
+@inject HttpClient Http
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Event Explorer - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Event Explorer</h1>
+        <p class="page-subtitle">@_total events found · Real-time security event analysis</p>
+    </div>
+    <div class="flex gap-8" style="align-items:center">
+        <span style="font-size:12px;color:var(--text-muted)">
+            @(_pulling ? "Pulling..." : $"Auto-refresh in {_countdown}s")
+        </span>
+        <button class="btn btn-primary" @onclick="PullEvents" disabled="@_pulling" title="Collect events from all active computers for the last 6 hours (deduplication applied)">
+            @if (_pulling) { <span>Pulling...</span> } else { <span>⬇ Pull Events (6h)</span> }
+        </button>
+        <button class="btn btn-secondary" @onclick="ExportCsv">⤵ Export CSV</button>
+        <button class="btn btn-secondary" @onclick="ExportJson">⤵ Export JSON</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrEmpty(_pullMessage))
+{
+    <div class="alert-message @(_pullError ? "error" : "success")" style="margin-bottom:12px">
+        @_pullMessage
+        <button style="float:right;background:none;border:none;cursor:pointer;color:inherit" @onclick="() => _pullMessage = string.Empty">✕</button>
+    </div>
+}
+
+<!-- Filters -->
+<div class="filters-bar">
+    <div class="search-bar" style="flex:2;min-width:200px">
+        <span class="search-icon">🔍</span>
+        <input class="search-input" placeholder="Search user, IP, process, command line... (Ctrl+/)"
+               value="@_search" @oninput="OnSearchChanged" />
+    </div>
+
+    <input class="form-control" type="number" placeholder="Event ID" style="width:120px"
+           @bind="_eventIdFilter" @bind:after="LoadEvents" min="1" max="99999" />
+
+    <select class="form-control" style="width:140px" @bind="_severityFilter" @bind:after="LoadEvents">
+        <option value="">All Severities</option>
+        <option value="Critical">Critical</option>
+        <option value="High">High</option>
+        <option value="Medium">Medium</option>
+        <option value="Low">Low</option>
+    </select>
+
+    <select class="form-control" style="width:170px" @bind="_categoryFilter" @bind:after="LoadEvents">
+        <option value="">All Categories</option>
+        <option value="BruteForce">Brute Force</option>
+        <option value="LateralMovement">Lateral Movement</option>
+        <option value="Persistence">Persistence</option>
+        <option value="PrivilegeEscalation">Privilege Escalation</option>
+        <option value="PowerShellAbuse">PowerShell</option>
+        <option value="DefenseEvasion">Defense Evasion</option>
+        <option value="CredentialDumping">Credential Dumping</option>
+        <option value="MalwareDetection">Malware</option>
+        <option value="WmiAbuse">WMI Abuse</option>
+    </select>
+
+    <div style="display:flex;gap:4px">
+        <input class="form-control" type="datetime-local" style="width:180px"
+               @bind="_fromDate" @bind:after="LoadEvents" />
+        <span style="display:flex;align-items:center;color:var(--text-muted)">to</span>
+        <input class="form-control" type="datetime-local" style="width:180px"
+               @bind="_toDate" @bind:after="LoadEvents" />
+    </div>
+
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap">
+        <input type="checkbox" @bind="_alertingOnly" @bind:after="LoadEvents" />
+        <span style="font-size:13px">Alerting Only</span>
+    </label>
+
+    <button class="btn btn-secondary btn-sm" @onclick="ClearFilters">✕ Clear</button>
+</div>
+
+<!-- Event Table -->
+<div class="card" style="padding:0">
+    @if (_loading)
+    {
+        <div style="padding:40px;text-align:center">
+            <div class="cyber-loader" style="margin:0 auto 12px"></div>
+        </div>
+    }
+    else if (!_events.Any())
+    {
+        <div class="empty-state">
+            <div class="empty-icon">📋</div>
+            <div class="empty-title">No Events Found</div>
+            <div class="empty-desc">Adjust your filters or wait for event collection to complete</div>
+        </div>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>TIME</th>
+                    <th>EVENT ID</th>
+                    <th>HOST</th>
+                    <th>SEVERITY</th>
+                    <th>SUBJECT / TARGET</th>
+                    <th>SOURCE IP</th>
+                    <th>PROCESS</th>
+                    <th>MITRE</th>
+                    <th>AI</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var evt in _events)
+                {
+                    <tr class="event-row @evt.severity.ToLower()" style="cursor:pointer"
+                        @onclick="() => SelectEvent(evt)">
+                        <td class="mono" style="font-size:12px;white-space:nowrap">@FormatTime(evt.timeCreated)</td>
+                        <td>
+                            <span class="mono" style="font-size:13px;font-weight:700;color:var(--accent)">@evt.eventId</span>
+                        </td>
+                        <td class="mono" style="font-size:12px">@evt.computerHostname</td>
+                        <td><span class="severity-badge severity-@evt.severity.ToLower()">@evt.severity</span></td>
+                        <td style="font-size:12px">
+                            @if (!string.IsNullOrEmpty(evt.subjectUserName))
+                            {
+                                <span style="color:var(--text-secondary)">@evt.subjectUserName</span>
+                            }
+                            @if (!string.IsNullOrEmpty(evt.targetUserName))
+                            {
+                                <span style="color:var(--accent)"> → @evt.targetUserName</span>
+                            }
+                        </td>
+                        <td class="mono" style="font-size:12px">@evt.ipAddress</td>
+                        <td class="mono truncate" style="font-size:11px;max-width:150px" title="@evt.processName">
+                            @System.IO.Path.GetFileName(evt.processName ?? string.Empty)
+                        </td>
+                        <td>
+                            @if (!string.IsNullOrEmpty(evt.mitreTechniqueId))
+                            {
+                                <span class="mitre-badge">@evt.mitreTechniqueId</span>
+                            }
+                        </td>
+                        <td>
+                            @if (evt.aiConfidence.HasValue)
+                            {
+                                <div class="tooltip-container">
+                                    <div class="confidence-bar" style="width:60px">
+                                        <div class="confidence-fill confidence-@GetConfidenceClass(evt.aiConfidence.Value)"
+                                             style="width:@(evt.aiConfidence.Value * 100)%"></div>
+                                    </div>
+                                    <div class="tooltip-text">AI Confidence: @($"{evt.aiConfidence.Value * 100:F0}")%</div>
+                                </div>
+                            }
+                        </td>
+                        <td>
+                            <button class="btn btn-secondary btn-xs"
+                                    @onclick:stopPropagation
+                                    @onclick="() => CopyEventId(evt)">⎘</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <div class="pagination" style="padding:12px 16px">
+            <span class="text-muted">Showing @((_page-1)*_pageSize+1)–@Math.Min(_page*_pageSize, _total) of @_total events</span>
+            <div class="page-controls">
+                <button class="page-btn" @onclick="PrevPage" disabled="@(_page <= 1)">← Prev</button>
+                <button class="page-btn" @onclick="NextPage" disabled="@(_page >= _totalPages)">Next →</button>
+            </div>
+        </div>
+    }
+</div>
+
+<!-- Event Detail Panel -->
+@if (_selectedEvent != null)
+{
+    <div class="modal-overlay" @onclick="CloseDetail">
+        <div class="modal" style="max-width:800px" @onclick:stopPropagation>
+            <div class="modal-header">
+                <h3 class="modal-title">
+                    Event @_selectedEvent.eventId
+                    <span class="severity-badge severity-@_selectedEvent.severity.ToLower()" style="margin-left:8px">
+                        @_selectedEvent.severity
+                    </span>
+                </h3>
+                <button class="modal-close" @onclick="CloseDetail">✕</button>
+            </div>
+
+            @if (_detailEvent != null)
+            {
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+                    <div>
+                        <div class="form-label">HOST</div>
+                        <div class="mono">@_detailEvent.computerHostname</div>
+                    </div>
+                    <div>
+                        <div class="form-label">TIME</div>
+                        <div class="mono">@_detailEvent.timeCreated.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</div>
+                    </div>
+                    <div>
+                        <div class="form-label">SUBJECT USER</div>
+                        <div class="mono">@(_detailEvent.subjectUserName ?? "-")\@(_detailEvent.subjectDomainName ?? "")</div>
+                    </div>
+                    <div>
+                        <div class="form-label">TARGET USER</div>
+                        <div class="mono">@(_detailEvent.targetUserName ?? "-")\@(_detailEvent.targetDomainName ?? "")</div>
+                    </div>
+                    <div>
+                        <div class="form-label">SOURCE IP</div>
+                        <div class="mono">@(_detailEvent.ipAddress ?? "-")</div>
+                    </div>
+                    <div>
+                        <div class="form-label">LOGON TYPE</div>
+                        <div class="mono">@GetLogonType(_detailEvent.logonType)</div>
+                    </div>
+                    @if (!string.IsNullOrEmpty(_detailEvent.processName))
+                    {
+                        <div style="grid-column:1/-1">
+                            <div class="form-label">PROCESS</div>
+                            <div class="mono" style="font-size:12px;word-break:break-all">@_detailEvent.processName</div>
+                        </div>
+                    }
+                    @if (!string.IsNullOrEmpty(_detailEvent.commandLine))
+                    {
+                        <div style="grid-column:1/-1">
+                            <div class="form-label">COMMAND LINE</div>
+                            <div class="mono" style="font-size:11px;word-break:break-all;background:var(--bg-input);padding:8px;border-radius:4px;max-height:100px;overflow-y:auto">
+                                @_detailEvent.commandLine
+                            </div>
+                        </div>
+                    }
+                    @if (!string.IsNullOrEmpty(_detailEvent.mitreTechniqueId))
+                    {
+                        <div>
+                            <div class="form-label">MITRE ATT&CK</div>
+                            <div>
+                                <span class="mitre-badge">@_detailEvent.mitreTechniqueId</span>
+                                <span style="margin-left:8px;font-size:13px">@_detailEvent.mitreTactic</span>
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                @if (!string.IsNullOrEmpty(_detailEvent.aiAnalysis))
+                {
+                    <div class="ai-analysis">
+                        <div class="ai-analysis-header">
+                            🤖 AI Security Analysis
+                            @if (_detailEvent.aiConfidence.HasValue)
+                            {
+                                <span style="margin-left:auto;font-size:12px;color:var(--text-secondary)">
+                                    Confidence: @($"{_detailEvent.aiConfidence.Value * 100:F0}")%
+                                </span>
+                            }
+                        </div>
+                        <div style="font-size:13px;color:var(--text-secondary);white-space:pre-line">
+                            @_detailEvent.aiAnalysis
+                        </div>
+                    </div>
+                }
+
+                <div class="flex gap-8" style="margin-top:16px">
+                    <button class="btn btn-secondary btn-sm"
+                            @onclick='() => JS.InvokeVoidAsync("WEFClipboard.copy", _detailEvent.rawXml)'>
+                        Copy Raw XML
+                    </button>
+                    <button class="btn btn-secondary btn-sm"
+                            @onclick='() => Nav.NavigateTo($"/computers/{_detailEvent.computerId}")'>
+                        View Host
+                    </button>
+                </div>
+            }
+            else
+            {
+                <div class="cyber-loader" style="margin:20px auto"></div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private List<EventDto> _events = new();
+    private EventDetailDto? _detailEvent;
+    private EventDto? _selectedEvent;
+    private bool _loading = true;
+    private bool _pulling;
+    private string _pullMessage = string.Empty;
+    private bool _pullError;
+    private int _total, _page = 1, _pageSize = 100, _totalPages;
+
+    private string _search = string.Empty;
+    private int? _eventIdFilter;
+    private string _severityFilter = string.Empty;
+    private string _categoryFilter = string.Empty;
+    private DateTime? _fromDate;
+    private DateTime? _toDate;
+    private bool _alertingOnly;
+    private System.Threading.Timer? _autoRefreshTimer;
+    private int _countdown = 30;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadEvents();
+        _autoRefreshTimer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                _countdown--;
+                if (_countdown <= 0)
+                {
+                    _countdown = 30;
+                    if (!_pulling && _selectedEvent == null)
+                        await LoadEvents();
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, 1000, 1000);
+    }
+
+    private async Task LoadEvents()
+    {
+        _loading = true;
+        StateHasChanged();
+        try
+        {
+            // Only add enum params when non-empty — empty strings cause model binding failure (400)
+            var url = $"/api/events?page={_page}&pageSize={_pageSize}" +
+                      (!string.IsNullOrEmpty(_search) ? $"&search={Uri.EscapeDataString(_search)}" : "") +
+                      (!string.IsNullOrEmpty(_severityFilter) ? $"&severity={_severityFilter}" : "") +
+                      (!string.IsNullOrEmpty(_categoryFilter) ? $"&threatCategory={_categoryFilter}" : "") +
+                      (_eventIdFilter.HasValue ? $"&eventId={_eventIdFilter}" : "") +
+                      (_fromDate.HasValue ? $"&from={_fromDate.Value:O}" : "") +
+                      (_toDate.HasValue ? $"&to={_toDate.Value:O}" : "") +
+                      (_alertingOnly ? "&isAlerting=true" : "");
+
+            var resp = await Http.GetAsync(url);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _pullError = true;
+                _pullMessage = $"Load error: server returned {(int)resp.StatusCode}";
+                _events = new();
+                return;
+            }
+            var result = await resp.Content.ReadFromJsonAsync<PagedResult<EventDto>>();
+            if (result != null)
+            {
+                _events = result.data;
+                _total = result.total;
+                _totalPages = (int)Math.Ceiling(_total / (double)_pageSize);
+            }
+        }
+        catch (Exception ex)
+        {
+            _pullError = true;
+            _pullMessage = $"Load error: {ex.Message}";
+            _events = new();
+        }
+        finally
+        {
+            _loading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task SelectEvent(EventDto evt)
+    {
+        _selectedEvent = evt;
+        _detailEvent = null;
+        StateHasChanged();
+        try { _detailEvent = await Http.GetFromJsonAsync<EventDetailDto>($"/api/events/{evt.id}"); }
+        catch { _detailEvent = null; }
+        StateHasChanged();
+    }
+
+    private void CloseDetail() { _selectedEvent = null; _detailEvent = null; }
+
+    private System.Threading.Timer? _searchTimer;
+    private void OnSearchChanged(ChangeEventArgs e)
+    {
+        _search = e.Value?.ToString() ?? string.Empty;
+        _searchTimer?.Dispose();
+        _searchTimer = new System.Threading.Timer(_ =>
+        {
+            _ = InvokeAsync(async () => { _page = 1; await LoadEvents(); });
+        }, null, 300, Timeout.Infinite);
+    }
+
+    private void ClearFilters()
+    {
+        _search = string.Empty; _eventIdFilter = null; _severityFilter = string.Empty;
+        _categoryFilter = string.Empty; _fromDate = null; _toDate = null; _alertingOnly = false;
+        _ = LoadEvents();
+    }
+
+    private async Task PullEvents()
+    {
+        _pulling = true; _pullMessage = string.Empty; StateHasChanged();
+        try
+        {
+            var resp = await Http.PostAsync("/api/events/pull", null);
+            if (resp.IsSuccessStatusCode)
+            {
+                var result = await resp.Content.ReadFromJsonAsync<PullResult>();
+                _pullError = false;
+                _pullMessage = result?.message ?? "Pull complete";
+                await LoadEvents();
+            }
+            else
+            {
+                _pullError = true;
+                _pullMessage = $"Pull failed ({(int)resp.StatusCode})";
+            }
+        }
+        catch (Exception ex) { _pullError = true; _pullMessage = $"Pull error: {ex.Message}"; }
+        finally { _pulling = false; }
+    }
+
+    private async Task CopyEventId(EventDto evt)
+        => await JS.InvokeVoidAsync("WEFClipboard.copy", evt.eventId.ToString());
+
+    private async Task ExportCsv()
+    {
+        var headers = new[] { "Time", "EventID", "Host", "Severity", "SubjectUser", "TargetUser", "IP", "MITRE" };
+        var rows = _events.Select(e => new[]
+        {
+            e.timeCreated.ToString("O"), e.eventId.ToString(), e.computerHostname ?? "",
+            e.severity, e.subjectUserName ?? "", e.targetUserName ?? "",
+            e.ipAddress ?? "", e.mitreTechniqueId ?? ""
+        }.Cast<object>().ToArray());
+        await JS.InvokeVoidAsync("WEFExport.toCsv", headers, rows, "wef-events.csv");
+    }
+
+    private async Task ExportJson()
+        => await JS.InvokeVoidAsync("WEFExport.toJson", _events, "wef-events.json");
+
+    private async Task PrevPage() { if (_page > 1) { _page--; await LoadEvents(); } }
+    private async Task NextPage() { if (_page < _totalPages) { _page++; await LoadEvents(); } }
+
+    private string FormatTime(DateTimeOffset t) => t.ToLocalTime().ToString("MM-dd HH:mm:ss");
+    private string GetConfidenceClass(double c) => c >= 0.7 ? "high" : c >= 0.4 ? "medium" : "low";
+    private string GetLogonType(string? t) => t switch
+    {
+        "2" => "2 (Interactive)", "3" => "3 (Network)", "4" => "4 (Batch)",
+        "5" => "5 (Service)", "10" => "10 (RDP)", _ => t ?? "-"
+    };
+
+    public void Dispose() { _searchTimer?.Dispose(); _autoRefreshTimer?.Dispose(); }
+
+    record PullResult(int computersPolled, int newEvents, int errors, string message);
+    record PagedResult<T>(int total, int page, int pageSize, List<T> data);
+    record EventDto(long id, int eventId, long computerId, string? computerHostname, DateTimeOffset timeCreated,
+        string severity, string? subjectUserName, string? targetUserName, string? ipAddress,
+        string? processName, string? mitreTechniqueId, double? aiConfidence);
+    record EventDetailDto(long id, int eventId, long computerId, string? computerHostname,
+        DateTimeOffset timeCreated, string severity, string? subjectUserName, string? subjectDomainName,
+        string? targetUserName, string? targetDomainName, string? logonType, string? ipAddress,
+        string? processName, string? commandLine, string? rawXml, string? mitreTactic,
+        string? mitreTechnique, string? mitreTechniqueId, string? aiAnalysis, double? aiConfidence);
+}

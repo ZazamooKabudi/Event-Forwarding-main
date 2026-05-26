@@ -1,0 +1,41 @@
+@using WEF.Server.Services
+@inject ThemeService ThemeService
+
+<AuthInitializer />
+
+<Router AppAssembly="@typeof(App).Assembly">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(WEF.Server.Layout.MainLayout)">
+            <NotAuthorized>
+                @if (context.User.Identity?.IsAuthenticated != true)
+                {
+                    <RedirectToLogin />
+                }
+                else
+                {
+                    <div class="access-denied">
+                        <h2>Access Denied</h2>
+                        <p>You do not have permission to view this page.</p>
+                    </div>
+                }
+            </NotAuthorized>
+            <Authorizing>
+                <div class="loading-screen">
+                    <div class="cyber-loader"></div>
+                    <span>Verifying credentials...</span>
+                </div>
+            </Authorizing>
+        </AuthorizeRouteView>
+        <FocusOnNavigate RouteData="@routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <PageTitle>Not Found - Event Forwarding Monitor</PageTitle>
+        <LayoutView Layout="@typeof(WEF.Server.Layout.MainLayout)">
+            <div class="not-found-page">
+                <div class="not-found-code">404</div>
+                <p>The requested page could not be found.</p>
+                <a href="/" class="btn btn-primary">Return to Dashboard</a>
+            </div>
+        </LayoutView>
+    </NotFound>
+</Router>

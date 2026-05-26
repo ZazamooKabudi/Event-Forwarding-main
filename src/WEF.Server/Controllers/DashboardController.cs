@@ -84,6 +84,11 @@ public class DashboardController : ControllerBase
             })
             .ToListAsync();
 
+        var dcReceived = await _db.SyslogEntries.CountAsync(e => e.ReceivedAt >= last24h && e.SubsystemType == WEF.Core.Enums.SyslogSubsystem.DeviceControl);
+        var dcMatched = await _db.SyslogEntries.CountAsync(e => e.ReceivedAt >= last24h && e.SubsystemType == WEF.Core.Enums.SyslogSubsystem.DeviceControl && e.MatchedRuleId != null);
+        var avReceived = await _db.SyslogEntries.CountAsync(e => e.ReceivedAt >= last24h && e.SubsystemType == WEF.Core.Enums.SyslogSubsystem.AntiVirus);
+        var avMatched = await _db.SyslogEntries.CountAsync(e => e.ReceivedAt >= last24h && e.SubsystemType == WEF.Core.Enums.SyslogSubsystem.AntiVirus && e.MatchedRuleId != null);
+
         return Ok(new
         {
             computers = new { total = totalComputers, online = onlineComputers, offline = offlineComputers, highRisk = highRiskComputers },
@@ -93,6 +98,11 @@ public class DashboardController : ControllerBase
             recentCritical,
             recentCriticalEvents,
             topRiskyHosts,
+            syslog = new
+            {
+                deviceControl = new { received = dcReceived, matched = dcMatched },
+                antiVirus = new { received = avReceived, matched = avMatched }
+            },
             generatedAt = now
         });
     }

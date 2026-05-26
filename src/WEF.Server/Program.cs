@@ -124,6 +124,10 @@ try
     builder.Services.AddSingleton<WEF.Collection.Engine.IpRangeDiscoveryEngine>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<WEF.Collection.Engine.IpRangeDiscoveryEngine>());
 
+    // --- Syslog Listener (Device Control + Anti Virus) ---
+    builder.Services.AddSingleton<WEF.Collection.Engine.SyslogListenerService>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<WEF.Collection.Engine.SyslogListenerService>());
+
     // --- SignalR ---
     builder.Services.AddSignalR(opts =>
     {

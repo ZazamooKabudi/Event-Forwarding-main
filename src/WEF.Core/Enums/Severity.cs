@@ -91,6 +91,12 @@ public enum PingStatus
     Timeout = 3
 }
 
+public enum SyslogSubsystem
+{
+    DeviceControl = 0,
+    AntiVirus = 1
+}
+
 public enum AuditAction
 {
     Login = 0,

@@ -1,0 +1,401 @@
+@page "/anti-virus"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@inject HttpClient Http
+@implements IDisposable
+
+<PageTitle>Anti Virus - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Anti Virus</h1>
+        <p class="page-subtitle">Syslog UDP 514 · Virus detections · Quarantine events · SIEM file export</p>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px">
+        @if (_status != null)
+        {
+            <span style="font-size:12px;padding:4px 10px;border-radius:4px;
+                background:@(_status.isListening ? "rgba(0,255,128,0.1)" : "rgba(255,60,60,0.1)");
+                border:1px solid @(_status.isListening ? "var(--accent-low)" : "var(--accent-critical)");
+                color:@(_status.isListening ? "var(--accent-low)" : "var(--accent-critical)")">
+                @(_status.isListening ? $"● Listening UDP :{_port}" : "● Listener Stopped")
+            </span>
+        }
+        <button class="btn btn-primary btn-sm" @onclick="() => { _showForm = true; _editing = null; ResetForm(); }">+ New Rule</button>
+        <button class="btn btn-secondary btn-sm" @onclick="LoadAll">⟳ Refresh</button>
+    </div>
+</div>
+
+@if (_status?.listenerError != null)
+{
+    <div style="background:rgba(255,60,60,0.1);border:1px solid var(--accent-critical);border-radius:8px;padding:12px 16px;margin-bottom:16px;color:var(--accent-critical);font-size:13px">
+        ⚠ Listener Error: @_status.listenerError
+    </div>
+}
+
+<!-- Stats -->
+@if (_stats != null)
+{
+    <div class="stats-grid" style="margin-bottom:20px">
+        <div class="stat-card">
+            <div class="stat-label">RECEIVED (24H)</div>
+            <div class="stat-value">@_stats.antiVirus.total</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-warning)">
+            <div class="stat-label">MATCHED RULES</div>
+            <div class="stat-value" style="color:var(--accent-warning)">@_stats.antiVirus.matched</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-low)">
+            <div class="stat-label">FILES WRITTEN</div>
+            <div class="stat-value" style="color:var(--accent-low)">@_stats.antiVirus.filesWritten</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">ACTIVE RULES</div>
+            <div class="stat-value">@_stats.antiVirus.activeRules</div>
+        </div>
+        @if (_status != null)
+        {
+            <div class="stat-card">
+                <div class="stat-label">LAST RECEIVED</div>
+                <div class="stat-value" style="font-size:16px">
+                    @(_status.lastReceivedAt.HasValue ? _status.lastReceivedAt.Value.ToLocalTime().ToString("HH:mm:ss") : "—")
+                </div>
+            </div>
+        }
+    </div>
+}
+
+<!-- Rule Form -->
+@if (_showForm)
+{
+    <div class="card" style="margin-bottom:20px;border-color:var(--accent-warning)">
+        <h3 class="card-title">@(_editing == null ? "New Rule" : $"Edit Rule — {_editing.name}")</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px">
+            <div>
+                <label class="form-label">Rule Name *</label>
+                <input class="form-input" placeholder="e.g. Virus Detected" @bind="_fName" />
+            </div>
+            <div>
+                <label class="form-label">Priority (lower = first)</label>
+                <input class="form-input" type="number" @bind="_fPriority" />
+            </div>
+            <div style="grid-column:1/-1">
+                <label class="form-label">Description</label>
+                <input class="form-input" placeholder="What does this rule capture?" @bind="_fDescription" />
+            </div>
+            <div style="grid-column:1/-1">
+                <label class="form-label">Keywords to match <span style="color:var(--text-muted);font-size:11px">(comma or newline separated)</span></label>
+                <textarea class="form-input" rows="3" placeholder="VIRUS, malware, quarantine, detected" style="font-family:monospace;font-size:12px"
+                          @bind="_fKeywords"></textarea>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:6px">
+                    <input type="checkbox" id="andMatchAv" @bind="_fRequireAll" />
+                    <label for="andMatchAv" style="font-size:12px;color:var(--text-secondary)">Require ALL keywords (AND logic)</label>
+                </div>
+            </div>
+            <div style="grid-column:1/-1">
+                <label class="form-label">Output Path <span style="color:var(--text-muted);font-size:11px">(local folder or UNC path e.g. \\siem-server\av-logs)</span></label>
+                <input class="form-input" placeholder="C:\Syslog\AntiVirus  or  \\server\share\av" @bind="_fOutputPath" style="font-family:monospace" />
+            </div>
+            <div>
+                <label class="form-label">File Name Prefix <span style="color:var(--text-muted);font-size:11px">(optional)</span></label>
+                <input class="form-input" placeholder="AV_THREAT" @bind="_fFileNamePrefix" style="font-family:monospace" />
+            </div>
+            <div>
+                <label class="form-label">
+                    <input type="checkbox" @bind="_fContinue" /> Continue matching other rules after this one
+                </label>
+            </div>
+            <div style="grid-column:1/-1">
+                <label class="form-label">File Content Prefix <span style="color:var(--text-muted);font-size:11px">(prepended to every output file, e.g. SIEM metadata header)</span></label>
+                <textarea class="form-input" rows="3" placeholder="SOURCE=AntiVirus&#10;SEVERITY=CRITICAL&#10;SITE=HQ" style="font-family:monospace;font-size:12px"
+                          @bind="_fFileContentPrefix"></textarea>
+            </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                <input type="checkbox" @bind="_fEnabled" /> Enabled
+            </label>
+            <div style="flex:1"></div>
+            <button class="btn btn-secondary btn-sm" @onclick="() => { _showForm = false; _editing = null; }">Cancel</button>
+            <button class="btn btn-primary btn-sm" @onclick="SaveRule" disabled="@_saving">
+                @(_saving ? "Saving…" : (_editing == null ? "Create Rule" : "Save Changes"))
+            </button>
+        </div>
+        @if (!string.IsNullOrEmpty(_formError))
+        {
+            <div style="color:var(--accent-critical);font-size:12px;margin-top:8px">@_formError</div>
+        }
+    </div>
+}
+
+<!-- Rules List -->
+<div class="card" style="margin-bottom:20px">
+    <h3 class="card-title">Syslog Rules — Anti Virus (@(_rules?.Count ?? 0))</h3>
+    @if (_rules == null)
+    {
+        <div style="padding:20px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+    }
+    else if (_rules.Count == 0)
+    {
+        <div style="text-align:center;padding:30px;color:var(--text-muted);font-size:13px">
+            No rules configured. Add a rule to start capturing Anti Virus syslogs.
+        </div>
+    }
+    else
+    {
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>PRI</th><th>NAME</th><th>KEYWORDS</th><th>LOGIC</th>
+                    <th>OUTPUT PATH</th><th>MATCHES</th><th>LAST MATCH</th><th>STATUS</th><th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var r in _rules)
+                {
+                    <tr>
+                        <td class="mono" style="font-size:12px">@r.priority</td>
+                        <td style="font-size:13px;font-weight:600">
+                            @r.name
+                            @if (!string.IsNullOrEmpty(r.description))
+                            {
+                                <div style="font-size:11px;color:var(--text-muted);font-weight:normal">@r.description</div>
+                            }
+                        </td>
+                        <td style="font-size:11px;max-width:180px;color:var(--accent-warning)">
+                            <span class="truncate" title="@r.keywords">@r.keywords</span>
+                        </td>
+                        <td style="font-size:11px">@(r.requireAllKeywords ? "AND" : "OR")</td>
+                        <td class="mono" style="font-size:11px;max-width:180px">
+                            <span class="truncate" title="@r.outputPath">@r.outputPath</span>
+                        </td>
+                        <td class="mono" style="color:var(--accent-low)">@r.matchCount</td>
+                        <td class="mono" style="font-size:11px;color:var(--text-muted)">
+                            @(r.lastMatchAt.HasValue ? r.lastMatchAt.Value.ToLocalTime().ToString("MM-dd HH:mm") : "—")
+                        </td>
+                        <td>
+                            <span style="font-size:11px;color:@(r.isEnabled ? "var(--accent-low)" : "var(--text-muted)")">
+                                @(r.isEnabled ? "● ON" : "○ OFF")
+                            </span>
+                        </td>
+                        <td style="white-space:nowrap">
+                            <button class="btn btn-secondary btn-xs" @onclick="() => EditRule(r)">Edit</button>
+                            <button class="btn btn-secondary btn-xs" style="color:var(--accent-critical)" @onclick="() => DeleteRule(r.id)">Del</button>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+<!-- Recent Events -->
+<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <h3 class="card-title" style="margin:0">Recent Syslog Events</h3>
+        <div style="display:flex;gap:8px;align-items:center">
+            <label style="font-size:12px;color:var(--text-muted)">
+                <input type="checkbox" @bind="_evMatchedOnly" @bind:after="LoadEvents" /> Matched only
+            </label>
+        </div>
+    </div>
+    @if (_events == null)
+    {
+        <div style="padding:20px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+    }
+    else if (_events.events.Length == 0)
+    {
+        <div style="text-align:center;padding:30px;color:var(--text-muted);font-size:13px">No syslog entries received yet</div>
+    }
+    else
+    {
+        <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">
+            @_events.total total · Page @_evPage of @_events.pages
+            <button class="btn btn-secondary btn-xs" style="margin-left:8px" @onclick="PrevEvPage" disabled="@(_evPage<=1)">←</button>
+            <button class="btn btn-secondary btn-xs" @onclick="NextEvPage" disabled="@(_evPage>=_events.pages)">→</button>
+        </div>
+        <table class="data-table">
+            <thead>
+                <tr><th>TIME</th><th>SOURCE</th><th>HOST</th><th>APP</th><th>MESSAGE</th><th>RULE</th><th>FILE</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var ev in _events.events)
+                {
+                    <tr>
+                        <td class="mono" style="font-size:11px;white-space:nowrap">@ev.receivedAt.ToLocalTime().ToString("MM-dd HH:mm:ss")</td>
+                        <td class="mono" style="font-size:11px">@ev.sourceIp</td>
+                        <td class="mono" style="font-size:11px">@ev.hostname</td>
+                        <td style="font-size:11px">@ev.appName</td>
+                        <td style="font-size:11px;max-width:250px;color:var(--text-secondary)">
+                            <span class="truncate" title="@ev.rawMessage">@ev.message</span>
+                        </td>
+                        <td style="font-size:11px">
+                            @if (ev.matchedRuleId.HasValue)
+                            {
+                                <span style="color:var(--accent-low)">✓</span>
+                            }
+                            else
+                            {
+                                <span style="color:var(--text-muted)">—</span>
+                            }
+                        </td>
+                        <td style="font-size:11px">
+                            @if (ev.wasWrittenToFile)
+                            {
+                                <span style="color:var(--accent-low)" title="@ev.outputFilePath">✓</span>
+                            }
+                            else if (!string.IsNullOrEmpty(ev.processingError))
+                            {
+                                <span style="color:var(--accent-critical)" title="@ev.processingError">✗</span>
+                            }
+                            else
+                            {
+                                <span style="color:var(--text-muted)">—</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+@code {
+    private SyslogStatus? _status;
+    private SyslogStatsData? _stats;
+    private List<RuleData>? _rules;
+    private EventPage? _events;
+    private bool _showForm;
+    private bool _saving;
+    private string _formError = "";
+    private RuleData? _editing;
+    private bool _evMatchedOnly;
+    private int _evPage = 1;
+    private int _port = 514;
+
+    private string _fName = "", _fDescription = "", _fKeywords = "", _fOutputPath = "",
+                   _fFileNamePrefix = "", _fFileContentPrefix = "";
+    private bool _fRequireAll, _fEnabled = true, _fContinue;
+    private int _fPriority = 100;
+
+    protected override async Task OnInitializedAsync() => await LoadAll();
+
+    private async Task LoadAll()
+    {
+        await Task.WhenAll(LoadStatus(), LoadStats(), LoadRules(), LoadEvents());
+    }
+
+    private async Task LoadStatus()
+    {
+        try { _status = await Http.GetFromJsonAsync<SyslogStatus>("/api/syslog/status"); }
+        catch { }
+    }
+
+    private async Task LoadStats()
+    {
+        try { _stats = await Http.GetFromJsonAsync<SyslogStatsData>("/api/syslog/stats"); }
+        catch { }
+    }
+
+    private async Task LoadRules()
+    {
+        try { _rules = await Http.GetFromJsonAsync<List<RuleData>>("/api/syslog/rules?subsystem=AntiVirus"); }
+        catch { _rules = new(); }
+    }
+
+    private async Task LoadEvents()
+    {
+        try
+        {
+            var qs = $"/api/syslog/events?subsystem=AntiVirus&page={_evPage}&pageSize=50";
+            if (_evMatchedOnly) qs += "&matchedOnly=true";
+            _events = await Http.GetFromJsonAsync<EventPage>(qs);
+        }
+        catch { }
+    }
+
+    private void EditRule(RuleData r)
+    {
+        _editing = r;
+        _fName = r.name; _fDescription = r.description ?? "";
+        _fKeywords = r.keywords; _fRequireAll = r.requireAllKeywords;
+        _fFileContentPrefix = r.fileContentPrefix ?? "";
+        _fOutputPath = r.outputPath; _fFileNamePrefix = r.fileNamePrefix ?? "";
+        _fEnabled = r.isEnabled; _fPriority = r.priority; _fContinue = r.continueMatching;
+        _formError = ""; _showForm = true;
+    }
+
+    private void ResetForm()
+    {
+        _fName = ""; _fDescription = ""; _fKeywords = ""; _fOutputPath = "";
+        _fFileNamePrefix = ""; _fFileContentPrefix = "";
+        _fRequireAll = false; _fEnabled = true; _fContinue = false;
+        _fPriority = 100; _formError = "";
+    }
+
+    private async Task SaveRule()
+    {
+        if (string.IsNullOrWhiteSpace(_fName)) { _formError = "Name is required."; return; }
+        if (string.IsNullOrWhiteSpace(_fOutputPath)) { _formError = "Output Path is required."; return; }
+        _saving = true; _formError = "";
+        try
+        {
+            var body = new
+            {
+                subsystemType = "AntiVirus", name = _fName, description = _fDescription,
+                keywords = _fKeywords, requireAllKeywords = _fRequireAll,
+                fileContentPrefix = _fFileContentPrefix, outputPath = _fOutputPath,
+                fileNamePrefix = _fFileNamePrefix, isEnabled = _fEnabled,
+                priority = _fPriority, continueMatching = _fContinue
+            };
+            HttpResponseMessage resp;
+            if (_editing == null)
+                resp = await Http.PostAsJsonAsync("/api/syslog/rules", body);
+            else
+                resp = await Http.PutAsJsonAsync($"/api/syslog/rules/{_editing.id}", body);
+
+            if (resp.IsSuccessStatusCode)
+            {
+                _showForm = false; _editing = null;
+                await LoadRules();
+            }
+            else
+            {
+                _formError = $"Server error: {resp.StatusCode}";
+            }
+        }
+        catch (Exception ex) { _formError = ex.Message; }
+        finally { _saving = false; }
+    }
+
+    private async Task DeleteRule(long id)
+    {
+        try
+        {
+            await Http.DeleteAsync($"/api/syslog/rules/{id}");
+            await LoadRules();
+        }
+        catch { }
+    }
+
+    private async Task PrevEvPage() { if (_evPage > 1) { _evPage--; await LoadEvents(); } }
+    private async Task NextEvPage()
+    {
+        if (_events != null && _evPage < _events.pages) { _evPage++; await LoadEvents(); }
+    }
+
+    public void Dispose() { }
+
+    record SyslogStatus(bool isListening, string? listenerError, long totalReceived,
+        long totalMatched, long totalFilesWritten, DateTimeOffset? lastReceivedAt);
+    record SyslogStatsData(SubsystemStats deviceControl, SubsystemStats antiVirus);
+    record SubsystemStats(int total, int matched, int filesWritten, int activeRules);
+    record RuleData(long id, string subsystemType, string name, string? description,
+        string keywords, bool requireAllKeywords, string? fileContentPrefix,
+        string outputPath, string? fileNamePrefix, bool isEnabled,
+        int priority, bool continueMatching, int matchCount, DateTimeOffset? lastMatchAt);
+    record EventData(long id, string subsystem, string sourceIp, int sourcePort,
+        DateTimeOffset receivedAt, string? hostname, string? appName,
+        int? syslogFacility, int? syslogSeverityLevel, string? message, string rawMessage,
+        long? matchedRuleId, bool wasWrittenToFile, string? outputFilePath, string? processingError);
+    record EventPage(int total, int page, int pageSize, int pages, EventData[] events);
+}

@@ -117,6 +117,51 @@
     </div>
 }
 
+<!-- Endpoint Security Syslog Tiles -->
+@if (_data?.syslog != null)
+{
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
+        <div class="card" style="border-color:var(--accent)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <div>
+                    <div class="card-title" style="color:var(--accent);margin:0">🔌 Device Control</div>
+                    <div style="font-size:11px;color:var(--text-muted)">Syslog UDP 514 · last 24h</div>
+                </div>
+                <a href="/device-control" class="btn btn-secondary btn-xs">Open</a>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                <div style="text-align:center;background:var(--bg-secondary);border-radius:8px;padding:12px">
+                    <div style="font-size:24px;font-weight:700">@_data.syslog.deviceControl.received</div>
+                    <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Received</div>
+                </div>
+                <div style="text-align:center;background:var(--bg-secondary);border-radius:8px;padding:12px">
+                    <div style="font-size:24px;font-weight:700;color:var(--accent)">@_data.syslog.deviceControl.matched</div>
+                    <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Matched</div>
+                </div>
+            </div>
+        </div>
+        <div class="card" style="border-color:var(--accent-warning)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <div>
+                    <div class="card-title" style="color:var(--accent-warning);margin:0">🛡 Anti Virus</div>
+                    <div style="font-size:11px;color:var(--text-muted)">Syslog UDP 514 · last 24h</div>
+                </div>
+                <a href="/anti-virus" class="btn btn-secondary btn-xs">Open</a>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                <div style="text-align:center;background:var(--bg-secondary);border-radius:8px;padding:12px">
+                    <div style="font-size:24px;font-weight:700">@_data.syslog.antiVirus.received</div>
+                    <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Received</div>
+                </div>
+                <div style="text-align:center;background:var(--bg-secondary);border-radius:8px;padding:12px">
+                    <div style="font-size:24px;font-weight:700;color:var(--accent-warning)">@_data.syslog.antiVirus.matched</div>
+                    <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:1px">Matched</div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
 <!-- Main Dashboard Grid -->
 <div class="grid-2">
     <!-- Recent Critical Alerts -->
@@ -328,6 +373,7 @@
         RecentAlert[]? recentCritical,
         CriticalEvent[]? recentCriticalEvents,
         HostRisk[]? topRiskyHosts,
+        SyslogSummary? syslog,
         DateTimeOffset generatedAt);
 
     record ComputerSummary(int total, int online, int offline, int highRisk);
@@ -337,4 +383,6 @@
     record RecentAlert(long id, string title, string severity, string host, string category, DateTimeOffset time);
     record HostRisk(long id, string hostname, double riskScore, string status, int alertCount, int criticalAlertCount);
     record CriticalEvent(long id, int eventId, DateTimeOffset timeCreated, string? hostname, string severity, string logName, string? providerName, string category, string? mitreTactic, string? subjectUser, string? targetUser);
+    record SyslogSummary(SyslogSubsystemCount deviceControl, SyslogSubsystemCount antiVirus);
+    record SyslogSubsystemCount(int received, int matched);
 }

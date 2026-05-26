@@ -20,6 +20,8 @@ public class ApplicationDbContext : DbContext
     public DbSet<SystemConfiguration> SystemConfigurations => Set<SystemConfiguration>();
     public DbSet<DomainConfiguration> DomainConfigurations => Set<DomainConfiguration>();
     public DbSet<CollectionCredential> CollectionCredentials => Set<CollectionCredential>();
+    public DbSet<SyslogRule> SyslogRules => Set<SyslogRule>();
+    public DbSet<SyslogEntry> SyslogEntries => Set<SyslogEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -142,6 +144,22 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<CollectionCredential>(e =>
         {
             e.HasIndex(c => c.Alias).IsUnique();
+        });
+
+        modelBuilder.Entity<SyslogRule>(e =>
+        {
+            e.HasIndex(r => r.SubsystemType);
+            e.HasIndex(r => r.IsEnabled);
+            e.HasIndex(r => r.Priority);
+        });
+
+        modelBuilder.Entity<SyslogEntry>(e =>
+        {
+            e.HasIndex(s => s.SubsystemType);
+            e.HasIndex(s => s.ReceivedAt);
+            e.HasIndex(s => s.SourceIp);
+            e.HasIndex(s => s.MatchedRuleId);
+            e.HasIndex(s => s.WasWrittenToFile);
         });
 
         // SQLite does not support DateTimeOffset in ORDER BY / comparisons.

@@ -41,9 +41,9 @@
     </div>
 
     <input class="form-control" type="number" placeholder="Event ID" style="width:120px"
-           @bind="_eventIdFilter" @bind:after="LoadEvents" min="1" max="99999" />
+           @bind="_eventIdFilter" @bind:after="FilterChanged" min="1" max="99999" />
 
-    <select class="form-control" style="width:140px" @bind="_severityFilter" @bind:after="LoadEvents">
+    <select class="form-control" style="width:140px" @bind="_severityFilter" @bind:after="FilterChanged">
         <option value="">All Severities</option>
         <option value="Critical">Critical</option>
         <option value="High">High</option>
@@ -51,7 +51,7 @@
         <option value="Low">Low</option>
     </select>
 
-    <select class="form-control" style="width:170px" @bind="_categoryFilter" @bind:after="LoadEvents">
+    <select class="form-control" style="width:170px" @bind="_categoryFilter" @bind:after="FilterChanged">
         <option value="">All Categories</option>
         <option value="BruteForce">Brute Force</option>
         <option value="LateralMovement">Lateral Movement</option>
@@ -66,14 +66,14 @@
 
     <div style="display:flex;gap:4px">
         <input class="form-control" type="datetime-local" style="width:180px"
-               @bind="_fromDate" @bind:after="LoadEvents" />
+               @bind="_fromDate" @bind:after="FilterChanged" />
         <span style="display:flex;align-items:center;color:var(--text-muted)">to</span>
         <input class="form-control" type="datetime-local" style="width:180px"
-               @bind="_toDate" @bind:after="LoadEvents" />
+               @bind="_toDate" @bind:after="FilterChanged" />
     </div>
 
     <label style="display:flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap">
-        <input type="checkbox" @bind="_alertingOnly" @bind:after="LoadEvents" />
+        <input type="checkbox" @bind="_alertingOnly" @bind:after="FilterChanged" />
         <span style="font-size:13px">Alerting Only</span>
     </label>
 
@@ -123,7 +123,13 @@
                             <span class="mono" style="font-size:13px;font-weight:700;color:var(--accent)">@evt.eventId</span>
                         </td>
                         <td class="mono" style="font-size:12px">@evt.computerHostname</td>
-                        <td><span class="severity-badge severity-@evt.severity.ToLower()">@evt.severity</span></td>
+                        <td>
+                            <span class="severity-badge severity-@evt.severity.ToLower()">@evt.severity</span>
+                            @if (evt.isAlerting)
+                            {
+                                <span title="Generates alert" style="margin-left:4px;color:var(--color-high);font-size:10px">🔔</span>
+                            }
+                        </td>
                         <td style="font-size:12px">
                             @if (!string.IsNullOrEmpty(evt.subjectUserName))
                             {
@@ -133,15 +139,59 @@
                             {
                                 <span style="color:var(--accent)"> → @evt.targetUserName</span>
                             }
+                            @if (string.IsNullOrEmpty(evt.subjectUserName) && string.IsNullOrEmpty(evt.targetUserName) && !string.IsNullOrEmpty(evt.logName))
+                            {
+                                <span style="color:var(--text-muted);font-size:11px">@evt.logName</span>
+                            }
                         </td>
-                        <td class="mono" style="font-size:12px">@evt.ipAddress</td>
-                        <td class="mono truncate" style="font-size:11px;max-width:150px" title="@evt.processName">
-                            @System.IO.Path.GetFileName(evt.processName ?? string.Empty)
+                        <td class="mono" style="font-size:12px">
+                            @{
+                                var ip = evt.ipAddress;
+                                var hasIp = !string.IsNullOrEmpty(ip) && ip != "-" && ip != "::" && ip != "::1" && ip != "127.0.0.1";
+                            }
+                            @if (hasIp)
+                            {
+                                @ip
+                            }
+                            else if (!string.IsNullOrEmpty(evt.workstationName))
+                            {
+                                <span style="color:var(--text-secondary)" title="Workstation">@evt.workstationName</span>
+                            }
+                            else
+                            {
+                                <span style="color:var(--text-muted)">—</span>
+                            }
+                        </td>
+                        <td class="mono truncate" style="font-size:11px;max-width:160px"
+                            title="@(string.IsNullOrEmpty(evt.commandLine) ? evt.processName : $"{evt.processName}\n{evt.commandLine}")">
+                            @{
+                                var fname = System.IO.Path.GetFileName(evt.processName ?? string.Empty);
+                            }
+                            @if (!string.IsNullOrEmpty(fname))
+                            {
+                                @fname
+                                @if (!string.IsNullOrEmpty(evt.commandLine))
+                                {
+                                    <span style="color:var(--text-muted);margin-left:3px" title="@evt.commandLine">…</span>
+                                }
+                            }
+                            else if (!string.IsNullOrEmpty(evt.commandLine))
+                            {
+                                <span style="color:var(--text-secondary)" title="@evt.commandLine">@evt.commandLine[..Math.Min(evt.commandLine.Length,40)]</span>
+                            }
+                            else
+                            {
+                                <span style="color:var(--text-muted)">—</span>
+                            }
                         </td>
                         <td>
                             @if (!string.IsNullOrEmpty(evt.mitreTechniqueId))
                             {
                                 <span class="mitre-badge">@evt.mitreTechniqueId</span>
+                            }
+                            else if (!string.IsNullOrEmpty(evt.threatCategory) && evt.threatCategory != "None")
+                            {
+                                <span style="font-size:9px;color:var(--text-muted);letter-spacing:1px;text-transform:uppercase">@evt.threatCategory</span>
                             }
                         </td>
                         <td>
@@ -302,6 +352,7 @@
     private bool _alertingOnly;
     private System.Threading.Timer? _autoRefreshTimer;
     private int _countdown = 30;
+    private CancellationTokenSource? _loadCts;
 
     protected override async Task OnInitializedAsync()
     {
@@ -325,11 +376,15 @@
 
     private async Task LoadEvents()
     {
+        // Cancel any in-flight request so only the latest filter state wins
+        _loadCts?.Cancel();
+        _loadCts = new CancellationTokenSource();
+        var token = _loadCts.Token;
+
         _loading = true;
-        StateHasChanged();
+        await InvokeAsync(StateHasChanged);
         try
         {
-            // Only add enum params when non-empty — empty strings cause model binding failure (400)
             var url = $"/api/events?page={_page}&pageSize={_pageSize}" +
                       (!string.IsNullOrEmpty(_search) ? $"&search={Uri.EscapeDataString(_search)}" : "") +
                       (!string.IsNullOrEmpty(_severityFilter) ? $"&severity={_severityFilter}" : "") +
@@ -339,7 +394,9 @@
                       (_toDate.HasValue ? $"&to={_toDate.Value:O}" : "") +
                       (_alertingOnly ? "&isAlerting=true" : "");
 
-            var resp = await Http.GetAsync(url);
+            var resp = await Http.GetAsync(url, token);
+            if (token.IsCancellationRequested) return;
+
             if (!resp.IsSuccessStatusCode)
             {
                 _pullError = true;
@@ -347,24 +404,34 @@
                 _events = new();
                 return;
             }
-            var result = await resp.Content.ReadFromJsonAsync<PagedResult<EventDto>>();
-            if (result != null)
+            var result = await resp.Content.ReadFromJsonAsync<PagedResult<EventDto>>(cancellationToken: token);
+            if (result != null && !token.IsCancellationRequested)
             {
                 _events = result.data;
                 _total = result.total;
                 _totalPages = (int)Math.Ceiling(_total / (double)_pageSize);
             }
         }
+        catch (OperationCanceledException)
+        {
+            return; // newer request superseded this one — don't touch _loading
+        }
         catch (Exception ex)
         {
-            _pullError = true;
-            _pullMessage = $"Load error: {ex.Message}";
-            _events = new();
+            if (!token.IsCancellationRequested)
+            {
+                _pullError = true;
+                _pullMessage = $"Load error: {ex.Message}";
+                _events = new();
+            }
         }
         finally
         {
-            _loading = false;
-            await InvokeAsync(StateHasChanged);
+            if (!token.IsCancellationRequested)
+            {
+                _loading = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
     }
 
@@ -391,10 +458,14 @@
         }, null, 300, Timeout.Infinite);
     }
 
+    // Called by all filter controls — resets to page 1 before loading
+    private Task FilterChanged() { _page = 1; return LoadEvents(); }
+
     private void ClearFilters()
     {
         _search = string.Empty; _eventIdFilter = null; _severityFilter = string.Empty;
         _categoryFilter = string.Empty; _fromDate = null; _toDate = null; _alertingOnly = false;
+        _page = 1;
         _ = LoadEvents();
     }
 
@@ -426,12 +497,14 @@
 
     private async Task ExportCsv()
     {
-        var headers = new[] { "Time", "EventID", "Host", "Severity", "SubjectUser", "TargetUser", "IP", "MITRE" };
+        var headers = new[] { "Time", "EventID", "LogName", "Host", "Severity", "Category", "SubjectUser", "TargetUser", "IP", "Workstation", "Process", "CommandLine", "MITRE" };
         var rows = _events.Select(e => new[]
         {
-            e.timeCreated.ToString("O"), e.eventId.ToString(), e.computerHostname ?? "",
-            e.severity, e.subjectUserName ?? "", e.targetUserName ?? "",
-            e.ipAddress ?? "", e.mitreTechniqueId ?? ""
+            e.timeCreated.ToString("O"), e.eventId.ToString(), e.logName ?? "",
+            e.computerHostname ?? "", e.severity, e.threatCategory ?? "",
+            e.subjectUserName ?? "", e.targetUserName ?? "",
+            e.ipAddress ?? "", e.workstationName ?? "",
+            e.processName ?? "", e.commandLine ?? "", e.mitreTechniqueId ?? ""
         }.Cast<object>().ToArray());
         await JS.InvokeVoidAsync("WEFExport.toCsv", headers, rows, "wef-events.csv");
     }
@@ -450,13 +523,21 @@
         "5" => "5 (Service)", "10" => "10 (RDP)", _ => t ?? "-"
     };
 
-    public void Dispose() { _searchTimer?.Dispose(); _autoRefreshTimer?.Dispose(); }
+    public void Dispose()
+    {
+        _searchTimer?.Dispose();
+        _autoRefreshTimer?.Dispose();
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+    }
 
     record PullResult(int computersPolled, int newEvents, int errors, string message);
     record PagedResult<T>(int total, int page, int pageSize, List<T> data);
     record EventDto(long id, int eventId, long computerId, string? computerHostname, DateTimeOffset timeCreated,
-        string severity, string? subjectUserName, string? targetUserName, string? ipAddress,
-        string? processName, string? mitreTechniqueId, double? aiConfidence);
+        string severity, string? subjectUserName, string? targetUserName,
+        string? ipAddress, string? workstationName, string? logName,
+        string? processName, string? commandLine,
+        string? mitreTechniqueId, string? threatCategory, bool isAlerting, double? aiConfidence);
     record EventDetailDto(long id, int eventId, long computerId, string? computerHostname,
         DateTimeOffset timeCreated, string severity, string? subjectUserName, string? subjectDomainName,
         string? targetUserName, string? targetDomainName, string? logonType, string? ipAddress,

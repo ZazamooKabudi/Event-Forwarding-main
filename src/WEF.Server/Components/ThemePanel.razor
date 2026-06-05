@@ -1,0 +1,78 @@
+@using WEF.Server.Services
+@inject IJSRuntime JS
+@inject ThemeService ThemeService
+
+@if (IsOpen)
+{
+    <div class="topbar-panel-backdrop" @onclick="Close"></div>
+
+    <div class="topbar-panel">
+        <div class="topbar-panel-header">APPEARANCE</div>
+
+        <div class="topbar-panel-section">
+            <div class="topbar-panel-label">THEME</div>
+            <div class="theme-card-row">
+                <button class="theme-card @(ThemeService.IsDark ? "active" : "")"
+                        @onclick='() => SetTheme("dark")'>
+                    <div class="theme-card-preview dark-preview"></div>
+                    <span>DARK</span>
+                </button>
+                <button class="theme-card @(!ThemeService.IsDark ? "active" : "")"
+                        @onclick='() => SetTheme("light")'>
+                    <div class="theme-card-preview light-preview"></div>
+                    <span>LIGHT</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="topbar-panel-divider"></div>
+
+        <div class="topbar-panel-section">
+            <div class="topbar-panel-label">ACCENT COLOR</div>
+            <div class="accent-swatch-row">
+                @foreach (var (key, hex, label) in _presets)
+                {
+                    var k = key;
+                    <button class="accent-swatch @(ThemeService.AccentColor == k ? "active" : "")"
+                            style="background:@hex"
+                            title="@label"
+                            @onclick="() => SetAccent(k)">
+                        @if (ThemeService.AccentColor == k)
+                        {
+                            <svg viewBox="0 0 10 10" width="10" height="10"><polyline points="1,5 4,8 9,2" stroke="white" stroke-width="2" fill="none" stroke-linecap="square"/></svg>
+                        }
+                    </button>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen   { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly (string Key, string Hex, string Label)[] _presets =
+    [
+        ("amber",  "#D4890A", "Amber"),
+        ("cyan",   "#0097A7", "Cyan"),
+        ("green",  "#2A8C5A", "Green"),
+        ("red",    "#C42020", "Red"),
+        ("blue",   "#3A70C4", "Blue"),
+        ("purple", "#8040C0", "Purple"),
+    ];
+
+    private async Task Close() => await OnClose.InvokeAsync();
+
+    private async Task SetTheme(string theme)
+    {
+        ThemeService.SetTheme(theme);
+        await JS.InvokeVoidAsync("WEFTheme.apply", theme, ThemeService.AccentColor);
+    }
+
+    private async Task SetAccent(string accentKey)
+    {
+        ThemeService.SetAccentColor(accentKey);
+        await JS.InvokeVoidAsync("WEFTheme.apply", ThemeService.Theme, accentKey);
+    }
+}

@@ -4,22 +4,49 @@
 
 // Theme management
 const WEFTheme = {
+    // Each preset: [base, hover, bright, r,g,b for rgba()]
+    presets: {
+        amber:  ['#D4890A', '#E8A020', '#F0B030', '212,137,10'],
+        cyan:   ['#0097A7', '#00B0C0', '#00C8D8', '0,151,167'],
+        green:  ['#2A8C5A', '#3AAD70', '#4AC880', '42,140,90'],
+        red:    ['#C42020', '#D84040', '#E86060', '196,32,32'],
+        blue:   ['#3A70C4', '#4A88E0', '#5A9CF0', '58,112,196'],
+        purple: ['#8040C0', '#9858D8', '#AC70E8', '128,64,192'],
+    },
+
     apply(theme, accent) {
         document.documentElement.setAttribute('data-theme', theme);
-        if (accent) document.documentElement.style.setProperty('--accent', accent);
+        const preset = this.presets[accent];
+        if (preset) {
+            const [base, hover, bright, rgb] = preset;
+            const r = document.documentElement;
+            r.style.setProperty('--accent',          base);
+            r.style.setProperty('--accent-hover',    hover);
+            r.style.setProperty('--accent-bright',   bright);
+            r.style.setProperty('--accent-dim',      `rgba(${rgb},0.1)`);
+            r.style.setProperty('--border-primary',  `rgba(${rgb},0.18)`);
+            r.style.setProperty('--border-secondary',`rgba(${rgb},0.08)`);
+            r.style.setProperty('--border-focus',    `rgba(${rgb},0.7)`);
+            r.style.setProperty('--border-glow',     `rgba(${rgb},0.25)`);
+            r.style.setProperty('--nav-active-border', base);
+            r.style.setProperty('--text-link',       base);
+        } else if (accent && accent.startsWith('#')) {
+            document.documentElement.style.setProperty('--accent', accent);
+        }
         localStorage.setItem('wef-theme', theme);
-        if (accent) localStorage.setItem('wef-accent', accent);
+        localStorage.setItem('wef-accent', accent || 'amber');
     },
 
     loadSaved() {
-        const theme = localStorage.getItem('wef-theme') || 'dark';
-        const accent = localStorage.getItem('wef-accent') || '#00d4ff';
+        const theme  = localStorage.getItem('wef-theme')  || 'dark';
+        const accent = localStorage.getItem('wef-accent') || 'amber';
         this.apply(theme, accent);
     },
 
     toggle() {
         const current = document.documentElement.getAttribute('data-theme');
-        this.apply(current === 'dark' ? 'light' : 'dark');
+        const accent  = localStorage.getItem('wef-accent') || 'amber';
+        this.apply(current === 'dark' ? 'light' : 'dark', accent);
     }
 };
 

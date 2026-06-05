@@ -3,7 +3,7 @@ namespace WEF.Server.Services;
 public class ThemeService
 {
     private string _theme = "dark";
-    private string _accentColor = "#00d4ff";
+    private string _accentColor = "amber";
 
     public event Action? OnChange;
 

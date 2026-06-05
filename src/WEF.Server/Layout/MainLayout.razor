@@ -1,6 +1,7 @@
 @inherits LayoutComponentBase
 @using WEF.Server.Services
 @using WEF.Server.Components
+@implements IDisposable
 @inject ThemeService ThemeService
 @inject NavigationManager Nav
 @inject AuthenticationStateProvider AuthState
@@ -37,22 +38,6 @@
                 <NavLink href="/" class="nav-item" Match="NavLinkMatch.All">
                     <span class="nav-icon">◈</span>
                     <span>SOC Dashboard</span>
-                </NavLink>
-                <NavLink href="/dashboards/threat" class="nav-item">
-                    <span class="nav-icon">⚡</span>
-                    <span>Threat Intelligence</span>
-                    @if (_criticalAlerts > 0)
-                    {
-                        <span class="badge badge-critical">@_criticalAlerts</span>
-                    }
-                </NavLink>
-                <NavLink href="/alerts" class="nav-item">
-                    <span class="nav-icon">🔔</span>
-                    <span>Alerts</span>
-                    @if (_newAlerts > 0)
-                    {
-                        <span class="badge badge-high">@_newAlerts</span>
-                    }
                 </NavLink>
             </div>
 
@@ -134,10 +119,7 @@
         </div>
 
         <div class="sidebar-footer">
-            <button class="theme-toggle" @onclick="ToggleTheme" title="Toggle theme">
-                @(ThemeService.IsDark ? "☀" : "🌙")
-            </button>
-            <button class="logout-btn" @onclick="Logout">⏻ Logout</button>
+            <button class="logout-btn" style="flex:1" @onclick="Logout">⏻ Logout</button>
         </div>
     </nav>
 
@@ -151,7 +133,23 @@
                     <span class="indicator-dot"></span>
                     @(_isConnected ? "Live" : "Disconnected")
                 </div>
-                <div class="user-info">
+
+                <!-- Theme picker -->
+                <div class="topbar-btn-wrap">
+                    <button class="topbar-btn @(_showThemePanel ? "active" : "")"
+                            @onclick="ToggleThemePanel"
+                            title="Appearance">
+                        <svg viewBox="0 0 16 16" fill="none" width="13" height="13">
+                            <circle cx="8" cy="8" r="2.5" fill="currentColor"/>
+                            <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.27 1.27M11.33 11.33l1.27 1.27M3.4 12.6l1.27-1.27M11.33 4.67l1.27-1.27"
+                                  stroke="currentColor" stroke-width="1.4" stroke-linecap="square"/>
+                        </svg>
+                    </button>
+                    <ThemePanel IsOpen="_showThemePanel"
+                                OnClose="() => { _showThemePanel = false; StateHasChanged(); }" />
+                </div>
+
+<div class="user-info">
                     <span class="user-avatar">@_userInitial</span>
                     <span class="username">@_username</span>
                     <span class="user-role">@_userRole</span>
@@ -165,11 +163,11 @@
     </main>
 </div>
 
+
 @code {
     private bool _sidebarCollapsed;
     private bool _isConnected = true;
-    private int _newAlerts;
-    private int _criticalAlerts;
+    private bool _showThemePanel;
     private string _pageTitle = "Dashboard";
     private string _username = string.Empty;
     private string _userInitial = "?";
@@ -184,25 +182,28 @@
         _username = user.Identity?.Name ?? string.Empty;
         _userInitial = _username.Length > 0 ? _username[0].ToString().ToUpper() : "?";
         _userRole = user.FindFirst("role")?.Value ?? string.Empty;
+        ThemeService.OnChange += OnThemeChanged;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
-            // Sync the current server-side theme state to the HTML data-theme attribute
             await JS.InvokeVoidAsync("WEFTheme.apply", ThemeService.Theme, ThemeService.AccentColor);
         }
     }
 
-    private void ToggleSidebar() => _sidebarCollapsed = !_sidebarCollapsed;
-
-    private async Task ToggleTheme()
+    private void OnThemeChanged()
     {
-        ThemeService.ToggleTheme();
-        await JS.InvokeVoidAsync("WEFTheme.apply", ThemeService.Theme, ThemeService.AccentColor);
-        StateHasChanged();
+        InvokeAsync(StateHasChanged);
     }
 
+    private void ToggleSidebar() => _sidebarCollapsed = !_sidebarCollapsed;
+    private void ToggleThemePanel() => _showThemePanel = !_showThemePanel;
     private void Logout() => Nav.NavigateTo("/login?logout=true", true);
+
+    public void Dispose()
+    {
+        ThemeService.OnChange -= OnThemeChanged;
+    }
 }

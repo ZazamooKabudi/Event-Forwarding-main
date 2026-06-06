@@ -2,7 +2,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WEF.Collection.Engine;
+using WEF.Core;
 using WEF.Core.Enums;
+using WEF.Core.Models;
 using WEF.Data;
 using WEF.Server.Security;
 
@@ -34,6 +36,7 @@ public class EventsController : ControllerBase
         [FromQuery] string? ipAddress,
         [FromQuery] bool? isAlerting,
         [FromQuery] string? search,
+        [FromQuery] string? logName,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 100)
     {
@@ -44,6 +47,9 @@ public class EventsController : ControllerBase
             .Include(e => e.Computer)
             .Where(e => !e.IsSuppressed)
             .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(logName))
+            query = query.Where(e => e.LogName == logName.Trim());
 
         if (computerId.HasValue)
             query = query.Where(e => e.ComputerId == computerId.Value);
@@ -291,22 +297,26 @@ public class EventsController : ControllerBase
                 var newEvents = events.Where(e => !existingIds.Contains(e.RecordId)).ToList();
                 if (newEvents.Count == 0) continue;
 
+                var filteredEvents = new List<WindowsEvent>(newEvents.Count);
                 foreach (var evt in newEvents)
                 {
                     var rule = rulesByKey.TryGetValue((evt.EventId, evt.LogName), out var r1) ? r1
                         : activeRules.FirstOrDefault(r => r.EventId == evt.EventId);
                     if (rule != null)
                     {
+                        if (!EventRuleHelper.MatchesIncludeFilter(evt, rule)) continue;
                         evt.Severity = rule.Severity;
                         evt.ThreatCategory = rule.ThreatCategory;
                         evt.MitreTechniqueId = rule.MitreTechniqueId;
                         evt.MitreTactic = rule.MitreTactic;
                         evt.MitreTechnique = rule.MitreTechnique;
-                        evt.IsAlerting = rule.GeneratesAlert;
+                        evt.IsAlerting = EventRuleHelper.ShouldAlert(evt, rule);
                     }
                     evt.IsSuppressed = false;
                     evt.IsDeduplicated = false;
+                    filteredEvents.Add(evt);
                 }
+                newEvents = filteredEvents;
 
                 _db.WindowsEvents.AddRange(newEvents);
                 totalNew += newEvents.Count;

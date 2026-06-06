@@ -24,13 +24,13 @@ set "SOLUTION=%ROOT%\WEF.sln"
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=prod"
 
-:: ── Header ──────────────────────────────────────────────────
+:: -- Header --------------------------------------------------
 echo.
 echo   WEF Security Analytics Platform
 echo   ==================================
 echo.
 
-:: ── Check .NET 8 Runtime ────────────────────────────────────
+:: -- Check .NET 8 Runtime ------------------------------------
 echo [*] Checking .NET 8 Runtime...
 dotnet --list-runtimes 2>nul | findstr /i "Microsoft.AspNetCore.App 8." >nul 2>&1
 if errorlevel 1 (
@@ -45,7 +45,7 @@ if errorlevel 1 (
 echo [+] .NET 8 Runtime found.
 echo.
 
-:: ── Dispatch by mode ────────────────────────────────────────
+:: -- Dispatch by mode ----------------------------------------
 if /i "%MODE%"=="prod"  goto :run_prod
 if /i "%MODE%"=="dev"   goto :run_dev
 if /i "%MODE%"=="build" goto :run_build
@@ -56,7 +56,7 @@ pause
 exit /b 1
 
 
-:: ── PROD: run published exe (no SDK required) ───────────────
+:: -- PROD: run published exe (no SDK required) ---------------
 :run_prod
 if not exist "%PUBLISH_EXE%" (
     echo [-] Published executable not found:
@@ -83,7 +83,7 @@ pause >nul
 goto :eof
 
 
-:: ── DEV: dotnet run (requires .NET SDK + local NuGet cache) ─
+:: -- DEV: dotnet run (requires .NET SDK + local NuGet cache) -
 :run_dev
 dotnet --version >nul 2>&1
 if errorlevel 1 (
@@ -106,7 +106,7 @@ pause >nul
 goto :eof
 
 
-:: ── BUILD: compile then run ──────────────────────────────────
+:: -- BUILD: compile then run ---------------------------------
 :run_build
 dotnet --version >nul 2>&1
 if errorlevel 1 (

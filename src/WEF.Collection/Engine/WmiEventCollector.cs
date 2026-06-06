@@ -180,56 +180,174 @@ public class WmiEventCollector
         // Extract common security event fields from insertion strings
         switch (evt.EventId)
         {
+            // 4624 An account was successfully logged on
+            // 4625 An account failed to log on
+            // 4648 A logon was attempted using explicit credentials
+            // 4672 Special privileges assigned to new logon
+            // Field order (indices 0-19+):
+            //   0=SubjectUserSid, 1=SubjectUserName, 2=SubjectDomainName, 3=SubjectLogonId,
+            //   4=TargetUserSid,  5=TargetUserName,  6=TargetDomainName,  7=TargetLogonId,
+            //   8=LogonType,      9=LogonProcessName, 10=AuthPackage, 11=WorkstationName,
+            //   12=LogonGuid,     13=TransmittedServices, 14=LmPackageName, 15=KeyLength,
+            //   16=ProcessId,     17=ProcessName,    18=IpAddress,         19=IpPort
             case 4624:
             case 4625:
             case 4648:
             case 4672:
-                if (fields.Length > 5) evt.SubjectUserName = SanitizeFieldValue(fields[1]);
-                if (fields.Length > 2) evt.SubjectDomainName = SanitizeFieldValue(fields[2]);
-                if (fields.Length > 6) evt.TargetUserName = SanitizeFieldValue(fields[5]);
-                if (fields.Length > 7) evt.TargetDomainName = SanitizeFieldValue(fields[6]);
-                if (fields.Length > 9) evt.LogonType = SanitizeFieldValue(fields[8]);
-                if (fields.Length > 19) evt.IpAddress = SanitizeFieldValue(fields[18]);
-                if (fields.Length > 14) evt.WorkstationName = SanitizeFieldValue(fields[13]);
+                evt.SubjectUserName   = Field(fields, 1)  ?? evt.SubjectUserName;
+                evt.SubjectDomainName = Field(fields, 2)  ?? evt.SubjectDomainName;
+                evt.TargetUserName    = Field(fields, 5)  ?? evt.TargetUserName;
+                evt.TargetDomainName  = Field(fields, 6)  ?? evt.TargetDomainName;
+                evt.LogonType         = Field(fields, 8)  ?? evt.LogonType;
+                evt.WorkstationName   = Field(fields, 11) ?? evt.WorkstationName;
+                evt.IpAddress         = Field(fields, 18) ?? evt.IpAddress;
                 break;
 
             case 4688:
             case 4689:
-                if (fields.Length > 1) evt.SubjectUserName = SanitizeFieldValue(fields[1]);
-                if (fields.Length > 5) evt.ProcessName = SanitizeFieldValue(fields[5]);
-                if (fields.Length > 8) evt.CommandLine = SanitizeFieldValue(fields[8]);
+                evt.SubjectUserName = Field(fields, 1) ?? evt.SubjectUserName;
+                evt.ProcessName     = Field(fields, 5) ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 8) ?? evt.CommandLine;
                 break;
 
             case 4104:
             case 4103:
-                if (fields.Length > 2) evt.CommandLine = fields[2]?.Length > 4096
-                    ? fields[2][..4096]
-                    : SanitizeFieldValue(fields[2]);
+                if (fields.Length > 2 && !string.IsNullOrEmpty(fields[2]))
+                    evt.CommandLine = fields[2].Length > 4096 ? fields[2][..4096] : fields[2].Trim();
                 break;
 
             case 4720:
             case 4726:
             case 4738:
-                if (fields.Length > 0) evt.TargetUserName = SanitizeFieldValue(fields[0]);
-                if (fields.Length > 3) evt.SubjectUserName = SanitizeFieldValue(fields[4]);
+                evt.TargetUserName  = Field(fields, 0) ?? evt.TargetUserName;
+                evt.SubjectUserName = Field(fields, 4) ?? evt.SubjectUserName;
+                break;
+
+            // ── Sysmon events (Microsoft-Windows-Sysmon/Operational) ──────────
+            // All Sysmon events: fields[0]=RuleName, fields[1]=UtcTime, then event-specific
+
+            // EID 1: Process Create
+            // [4]=Image, [10]=CommandLine, [12]=User
+            case 1:
+                evt.ProcessName     = Field(fields, 4)  ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 10) ?? evt.CommandLine;
+                evt.SubjectUserName = Field(fields, 12) ?? evt.SubjectUserName;
+                break;
+
+            // EID 3: Network Connection
+            // [4]=Image, [5]=User, [14]=DestinationIp, [15]=DestinationHostname
+            case 3:
+                evt.ProcessName     = Field(fields, 4)  ?? evt.ProcessName;
+                evt.SubjectUserName = Field(fields, 5)  ?? evt.SubjectUserName;
+                evt.IpAddress       = Field(fields, 14) ?? evt.IpAddress;
+                evt.WorkstationName = Field(fields, 15) ?? evt.WorkstationName;
+                break;
+
+            // EID 7: Image Loaded (DLL)
+            // [4]=Image, [6]=ImageLoaded, [12]=User
+            case 7:
+                evt.ProcessName     = Field(fields, 4)  ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 6)  ?? evt.CommandLine;
+                evt.SubjectUserName = Field(fields, 12) ?? evt.SubjectUserName;
+                break;
+
+            // EID 8: CreateRemoteThread (Process Injection)
+            // [4]=SourceImage, [7]=TargetImage, [12]=SourceUser, [13]=TargetUser
+            case 8:
+                evt.ProcessName     = Field(fields, 4)  ?? evt.ProcessName;
+                evt.TargetUserName  = Field(fields, 7)  ?? evt.TargetUserName;
+                evt.SubjectUserName = Field(fields, 12) ?? evt.SubjectUserName;
+                break;
+
+            // EID 10: ProcessAccess (credential dumping / LSASS)
+            // [5]=SourceImage, [8]=TargetImage, [11]=SourceUser, [12]=TargetUser
+            case 10:
+                evt.ProcessName     = Field(fields, 5)  ?? evt.ProcessName;
+                evt.TargetUserName  = Field(fields, 8)  ?? evt.TargetUserName;
+                evt.SubjectUserName = Field(fields, 11) ?? evt.SubjectUserName;
+                break;
+
+            // EID 11: FileCreate
+            // [4]=Image, [5]=TargetFilename, [7]=User
+            case 11:
+                evt.ProcessName     = Field(fields, 4) ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 5) ?? evt.CommandLine;
+                evt.SubjectUserName = Field(fields, 7) ?? evt.SubjectUserName;
+                break;
+
+            // EID 12/13: RegistryEvent
+            // [5]=Image, [6]=TargetObject, [7]=User
+            case 12:
+            case 13:
+                evt.ProcessName     = Field(fields, 5) ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 6) ?? evt.CommandLine;
+                evt.SubjectUserName = Field(fields, 7) ?? evt.SubjectUserName;
+                break;
+
+            // EID 17: Named Pipe Created
+            // [4]=Image, [5]=PipeName, [6]=User
+            case 17:
+                evt.ProcessName     = Field(fields, 4) ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 5) ?? evt.CommandLine;
+                evt.SubjectUserName = Field(fields, 6) ?? evt.SubjectUserName;
+                break;
+
+            // EID 22: DNS Query
+            // [4]=QueryName (the DNS hostname), [7]=Image, [8]=User
+            case 22:
+                evt.IpAddress       = Field(fields, 4) ?? evt.IpAddress;
+                evt.ProcessName     = Field(fields, 7) ?? evt.ProcessName;
+                evt.SubjectUserName = Field(fields, 8) ?? evt.SubjectUserName;
+                break;
+
+            // EID 23: FileDelete
+            // [4]=Image, [5]=TargetFilename, [7]=User
+            case 23:
+                evt.ProcessName     = Field(fields, 4) ?? evt.ProcessName;
+                evt.CommandLine     = Field(fields, 5) ?? evt.CommandLine;
+                evt.SubjectUserName = Field(fields, 7) ?? evt.SubjectUserName;
+                break;
+
+            // EID 25: ProcessTampering
+            // [4]=Image, [5]=Type, [6]=User
+            case 25:
+                evt.ProcessName     = Field(fields, 4) ?? evt.ProcessName;
+                evt.SubjectUserName = Field(fields, 6) ?? evt.SubjectUserName;
                 break;
         }
 
-        // Parse IP from message if not extracted from fields
+        // Fallback: parse missing fields from formatted message text
+        if (string.IsNullOrEmpty(evt.LogonType) && message.Contains("Logon Type:"))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(message, @"Logon Type:\s+(\d+)");
+            if (m.Success) evt.LogonType = m.Groups[1].Value;
+        }
+
         if (string.IsNullOrEmpty(evt.IpAddress) && message.Contains("Source Network Address:"))
         {
-            var match = System.Text.RegularExpressions.Regex.Match(
+            var m = System.Text.RegularExpressions.Regex.Match(
                 message, @"Source Network Address:\s+(\S+)");
-            if (match.Success)
-                evt.IpAddress = SanitizeFieldValue(match.Groups[1].Value);
+            if (m.Success) evt.IpAddress = SanitizeFieldValue(m.Groups[1].Value);
         }
+
+        if (string.IsNullOrEmpty(evt.WorkstationName) && message.Contains("Workstation Name:"))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(message, @"Workstation Name:\s+(\S+)");
+            if (m.Success) evt.WorkstationName = SanitizeFieldValue(m.Groups[1].Value);
+        }
+    }
+
+    private static string? Field(string[] fields, int index)
+    {
+        if (index >= fields.Length) return null;
+        var v = SanitizeFieldValue(fields[index]);
+        return string.IsNullOrEmpty(v) ? null : v;
     }
 
     private static string SanitizeFieldValue(string? value)
     {
-        if (string.IsNullOrEmpty(value) || value == "-" || value == "N/A")
+        if (string.IsNullOrEmpty(value) || value == "-" || value == "N/A" || value == "%%1833")
             return string.Empty;
-        // Remove null bytes and control characters to prevent injection
         return value.Replace("\0", "").Trim();
     }
 

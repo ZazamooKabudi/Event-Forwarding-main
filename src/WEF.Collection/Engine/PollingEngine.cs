@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
+using WEF.Core;
 using WEF.Core.Enums;
 using WEF.Core.Models;
 using WEF.Data;
@@ -281,25 +282,29 @@ public class PollingEngine : BackgroundService
         // 2. Content-based dedup: mark noisy repeated events within the 5-min window
         _deduplicator.ProcessBatch(newEvents);
 
-        // 3. Apply rule classification
+        // 3. Apply rule classification + IncludeFilter (drop events not matching process allowlist)
         var rulesByKey = activeRules
             .GroupBy(r => (r.EventId, r.LogSource))
             .ToDictionary(g => g.Key, g => g.First());
 
+        var filteredEvents = new List<WindowsEvent>(newEvents.Count);
         foreach (var evt in newEvents)
         {
             var rule = rulesByKey.TryGetValue((evt.EventId, evt.LogName), out var r1) ? r1
                      : activeRules.FirstOrDefault(r => r.EventId == evt.EventId);
             if (rule != null)
             {
+                if (!EventRuleHelper.MatchesIncludeFilter(evt, rule)) continue;
                 evt.Severity         = rule.Severity;
                 evt.ThreatCategory   = rule.ThreatCategory;
                 evt.MitreTechniqueId = rule.MitreTechniqueId;
                 evt.MitreTactic      = rule.MitreTactic;
                 evt.MitreTechnique   = rule.MitreTechnique;
-                evt.IsAlerting       = rule.GeneratesAlert;
+                evt.IsAlerting       = EventRuleHelper.ShouldAlert(evt, rule);
             }
+            filteredEvents.Add(evt);
         }
+        newEvents = filteredEvents;
 
         try
         {

@@ -1,0 +1,349 @@
+@page "/dashboards/sysmon"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@inject HttpClient Http
+@implements IDisposable
+
+<PageTitle>Sysmon - Event Forwarding Monitor</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1 class="page-title">Sysmon Activity</h1>
+        <p class="page-subtitle">Process creation · Network connections · Injection detection · Registry changes</p>
+    </div>
+    <div style="display:flex;align-items:center;gap:16px">
+        @if (!_loading && _data != null)
+        {
+            <div style="font-size:12px;color:var(--text-muted)">Auto-refresh in @_countdown s</div>
+        }
+    </div>
+</div>
+
+@if (_loading)
+{
+    <div style="padding:60px;text-align:center"><div class="cyber-loader" style="margin:0 auto"></div></div>
+}
+else if (_data == null)
+{
+    <div class="card" style="text-align:center;padding:40px">
+        <div style="font-size:32px;margin-bottom:12px">⚠</div>
+        <div style="font-size:16px;color:var(--text-primary);margin-bottom:8px">Failed to load Sysmon data</div>
+        <div style="color:var(--text-secondary)">Check server connectivity and try again.</div>
+    </div>
+}
+else
+{
+    <!-- Sysmon Installation Status -->
+    @if (_statusLoaded && _computerStatus.Any())
+    {
+        <div class="card" style="margin-bottom:20px">
+            <h3 class="card-title">Sysmon Installation Status</h3>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px">
+                @foreach (var cs in _computerStatus)
+                {
+                    <div style="display:flex;align-items:center;gap:8px;background:var(--bg-input);padding:8px 14px;border-radius:6px;border:1px solid @(cs.installed ? "var(--accent)" : "var(--accent-critical)")">
+                        <span style="font-size:16px">@(cs.installed ? "✔" : "✘")</span>
+                        <div>
+                            <div class="mono" style="font-size:12px;color:var(--text-primary)">@cs.hostname</div>
+                            <div style="font-size:11px;color:@(cs.installed ? "var(--accent)" : "var(--accent-critical)")">
+                                @(cs.installed ? "Sysmon installed" : "Not installed")
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+            @if (_computerStatus.Any(c => !c.installed))
+            {
+                <div style="margin-top:12px;padding:10px 14px;background:rgba(196,32,32,0.08);border-left:3px solid var(--accent-critical);border-radius:0 6px 6px 0;font-size:12px;color:var(--text-secondary)">
+                    Some computers do not have Sysmon installed. Download from
+                    <span class="mono" style="color:var(--accent)">sysinternals.com/sysmon</span>
+                    and install with: <span class="mono">sysmon64.exe -accepteula -i</span>
+                </div>
+            }
+        </div>
+    }
+    else if (_statusLoaded && !_computerStatus.Any())
+    {
+        <div class="card" style="margin-bottom:20px;text-align:center;padding:30px">
+            <div style="font-size:24px;margin-bottom:10px">⚠</div>
+            <div style="font-size:15px;color:var(--text-primary);margin-bottom:6px">No monitored computers found</div>
+            <div style="color:var(--text-secondary);font-size:13px">Add computers to the inventory to begin Sysmon monitoring.</div>
+        </div>
+    }
+
+    <!-- Stats -->
+    <div class="stats-grid" style="margin-bottom:20px">
+        <div class="stat-card">
+            <div class="stat-label">SYSMON EVENTS (24h)</div>
+            <div class="stat-value">@_data.total</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-critical)">
+            <div class="stat-label">PROCESS INJECTIONS</div>
+            <div class="stat-value" style="color:var(--accent-critical)">@_data.injections</div>
+        </div>
+        <div class="stat-card" style="border-color:var(--accent-warning)">
+            <div class="stat-label">PROCESS CREATES</div>
+            <div class="stat-value" style="color:var(--accent-warning)">@_data.processCreates</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">NETWORK CONNECTIONS</div>
+            <div class="stat-value">@_data.networkConns</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">REGISTRY CHANGES</div>
+            <div class="stat-value">@_data.registryChanges</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">HOSTS ACTIVE</div>
+            <div class="stat-value">@_data.hostsActive</div>
+        </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px">
+        <!-- High-severity events -->
+        <div class="card">
+            <h3 class="card-title" style="color:var(--accent-critical)">High-Risk Events</h3>
+            @if (!_data.highRisk.Any())
+            {
+                <div style="text-align:center;padding:24px;color:var(--accent-low);font-size:13px">No high-risk Sysmon events detected</div>
+            }
+            else
+            {
+                @foreach (var e in _data.highRisk)
+                {
+                    <div style="background:var(--bg-input);border-left:3px solid var(--accent-critical);padding:10px;margin-bottom:8px;border-radius:0 6px 6px 0">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                            <span style="font-size:12px;font-weight:600;color:var(--accent-warning)">@SysmonEventName(e.eventId)</span>
+                            <span class="mono" style="font-size:11px;color:var(--text-muted)">@e.timeCreated.ToLocalTime().ToString("MM-dd HH:mm")</span>
+                        </div>
+                        <div style="font-size:12px;color:var(--text-secondary)">Host: <span class="mono">@e.hostname</span></div>
+                        @if (!string.IsNullOrEmpty(e.processName))
+                        {
+                            <div style="font-size:11px;color:var(--text-secondary);margin-top:2px">Process: <span class="mono">@ShortPath(e.processName)</span></div>
+                        }
+                        @if (!string.IsNullOrEmpty(e.detail))
+                        {
+                            <div class="mono" style="font-size:11px;margin-top:5px;padding:5px 8px;background:var(--bg-primary);border-radius:4px;word-break:break-all;max-height:50px;overflow:hidden">@e.detail</div>
+                        }
+                    </div>
+                }
+            }
+        </div>
+
+        <!-- Top processes -->
+        <div class="card">
+            <h3 class="card-title">Top Active Processes</h3>
+            @if (!_data.topProcesses.Any())
+            {
+                <div style="text-align:center;padding:24px;color:var(--text-muted);font-size:13px">No process data yet</div>
+            }
+            else
+            {
+                <table class="data-table" style="margin:-4px">
+                    <thead><tr><th>PROCESS</th><th>HOST</th><th>COUNT</th><th>TYPE</th></tr></thead>
+                    <tbody>
+                        @foreach (var p in _data.topProcesses)
+                        {
+                            <tr>
+                                <td class="mono" style="font-size:11px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="@p.name">@ShortPath(p.name)</td>
+                                <td class="mono" style="font-size:11px">@p.hostname</td>
+                                <td class="mono">@p.count</td>
+                                <td><span class="severity-badge severity-@p.type.ToLower()" style="font-size:10px">@p.type</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px">
+        <!-- Network connections -->
+        <div class="card">
+            <h3 class="card-title">Recent Network Connections</h3>
+            @if (!_data.networkEvents.Any())
+            {
+                <div style="text-align:center;padding:24px;color:var(--text-muted);font-size:13px">No network connection events</div>
+            }
+            else
+            {
+                <table class="data-table" style="margin:-4px">
+                    <thead><tr><th>PROCESS</th><th>DEST IP / HOST</th><th>HOST</th><th>TIME</th></tr></thead>
+                    <tbody>
+                        @foreach (var n in _data.networkEvents)
+                        {
+                            <tr>
+                                <td class="mono" style="font-size:11px">@ShortPath(n.processName)</td>
+                                <td class="mono" style="font-size:11px">@(n.destIp ?? n.destHost ?? "-")</td>
+                                <td class="mono" style="font-size:11px">@n.hostname</td>
+                                <td class="mono" style="font-size:11px">@n.timeCreated.ToLocalTime().ToString("HH:mm")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+
+        <!-- Recent events log -->
+        <div class="card">
+            <h3 class="card-title">Recent Sysmon Events</h3>
+            @if (!_data.recentEvents.Any())
+            {
+                <div style="text-align:center;padding:24px;color:var(--text-muted);font-size:13px">No Sysmon events in last 24 hours</div>
+            }
+            else
+            {
+                <table class="data-table" style="margin:-4px">
+                    <thead><tr><th>TYPE</th><th>HOST</th><th>DETAIL</th><th>TIME</th></tr></thead>
+                    <tbody>
+                        @foreach (var e in _data.recentEvents)
+                        {
+                            <tr>
+                                <td style="font-size:11px;white-space:nowrap">@SysmonEventName(e.eventId)</td>
+                                <td class="mono" style="font-size:11px">@e.hostname</td>
+                                <td class="mono" style="font-size:11px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="@e.detail">@e.detail</td>
+                                <td class="mono" style="font-size:11px">@e.timeCreated.ToLocalTime().ToString("MM-dd HH:mm")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private SysmonData? _data;
+    private bool _loading = true;
+    private System.Threading.Timer? _timer;
+    private int _countdown = 30;
+    private List<ComputerStatus> _computerStatus = new();
+    private bool _statusLoaded;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Task.WhenAll(LoadData(), LoadStatus());
+        _timer = new System.Threading.Timer(async _ =>
+        {
+            try
+            {
+                _countdown--;
+                if (_countdown <= 0) { _countdown = 30; await LoadData(); }
+                await InvokeAsync(StateHasChanged);
+            }
+            catch { }
+        }, null, 1000, 1000);
+    }
+
+    private async Task LoadStatus()
+    {
+        try
+        {
+            var results = await Http.GetFromJsonAsync<List<ComputerStatus>>("/api/sysmon/status");
+            _computerStatus = results ?? new();
+        }
+        catch { _computerStatus = new(); }
+        finally { _statusLoaded = true; }
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            var logName = Uri.EscapeDataString("Microsoft-Windows-Sysmon/Operational");
+            var from = Uri.EscapeDataString(DateTimeOffset.UtcNow.AddHours(-24).ToString("o"));
+            var url = $"/api/events?logName={logName}&from={from}&pageSize=500&page=1";
+            var result = await Http.GetFromJsonAsync<PagedResult<SysmonEventDto>>(url);
+            var events = result?.data ?? new();
+
+            var highRisk = events
+                .Where(e => e.eventId is 8 or 10 or 25 || e.severity is "Critical" or "High")
+                .OrderByDescending(e => e.timeCreated)
+                .Take(10)
+                .Select(e => new RichEvent(
+                    e.eventId, e.timeCreated, e.computerHostname,
+                    e.processName, e.commandLine ?? e.ipAddress ?? e.targetUserName))
+                .ToList();
+
+            var networkEvents = events
+                .Where(e => e.eventId == 3)
+                .OrderByDescending(e => e.timeCreated)
+                .Take(15)
+                .Select(e => new NetworkEvent(e.timeCreated, e.computerHostname, e.processName,
+                    e.ipAddress, e.workstationName))
+                .ToList();
+
+            var recentEvents = events
+                .OrderByDescending(e => e.timeCreated)
+                .Take(20)
+                .Select(e => new RichEvent(e.eventId, e.timeCreated, e.computerHostname,
+                    e.processName, e.commandLine ?? e.ipAddress))
+                .ToList();
+
+            var topProcesses = events
+                .Where(e => !string.IsNullOrEmpty(e.processName))
+                .GroupBy(e => (proc: e.processName!, host: e.computerHostname ?? ""))
+                .Select(g => new ProcEntry(g.Key.proc, g.Key.host, g.Count(),
+                    g.Any(e => e.severity is "Critical" or "High") ? "high" :
+                    g.Any(e => e.severity == "Medium") ? "medium" : "info"))
+                .OrderByDescending(p => p.count)
+                .Take(12)
+                .ToList();
+
+            _data = new SysmonData(
+                total:           result?.total ?? 0,
+                injections:      events.Count(e => e.eventId is 8 or 25),
+                processCreates:  events.Count(e => e.eventId == 1),
+                networkConns:    events.Count(e => e.eventId == 3),
+                registryChanges: events.Count(e => e.eventId is 12 or 13),
+                hostsActive:     events.Select(e => e.computerHostname).Distinct().Count(),
+                highRisk:        highRisk,
+                topProcesses:    topProcesses,
+                networkEvents:   networkEvents,
+                recentEvents:    recentEvents
+            );
+        }
+        catch { _data = null; }
+        finally { _loading = false; }
+    }
+
+    private static string SysmonEventName(int id) => id switch
+    {
+        1  => "Process Create",
+        3  => "Network Connect",
+        5  => "Process End",
+        7  => "DLL Loaded",
+        8  => "Remote Thread",
+        10 => "Process Access",
+        11 => "File Create",
+        12 => "Registry Create",
+        13 => "Registry Set",
+        17 => "Pipe Created",
+        22 => "DNS Query",
+        23 => "File Delete",
+        25 => "Proc Tamper",
+        _  => $"EID {id}"
+    };
+
+    private static string ShortPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return "-";
+        var parts = path.Replace('/', '\\').Split('\\');
+        return parts.Length > 1 ? parts[^1] : path;
+    }
+
+    public void Dispose() => _timer?.Dispose();
+
+    record PagedResult<T>(int total, int page, int pageSize, List<T> data);
+    record SysmonEventDto(long id, int eventId, string? computerHostname, DateTimeOffset timeCreated,
+        string severity, string? processName, string? commandLine, string? ipAddress,
+        string? workstationName, string? targetUserName);
+    record ComputerStatus(long computerId, string hostname, string? ipAddress, DateTimeOffset? lastSeen, bool installed);
+    record SysmonData(int total, int injections, int processCreates, int networkConns,
+        int registryChanges, int hostsActive,
+        List<RichEvent> highRisk, List<ProcEntry> topProcesses,
+        List<NetworkEvent> networkEvents, List<RichEvent> recentEvents);
+    record RichEvent(int eventId, DateTimeOffset timeCreated, string? hostname, string? processName, string? detail);
+    record ProcEntry(string name, string hostname, int count, string type);
+    record NetworkEvent(DateTimeOffset timeCreated, string? hostname, string? processName, string? destIp, string? destHost);
+}

@@ -262,12 +262,33 @@
                     </div>
                     <div>
                         <div class="form-label">SOURCE IP</div>
-                        <div class="mono">@(_detailEvent.ipAddress ?? "-")</div>
+                        <div class="mono">
+                            @if (!string.IsNullOrEmpty(_detailEvent.ipAddress))
+                            {
+                                @_detailEvent.ipAddress
+                            }
+                            else if (!string.IsNullOrEmpty(_detailEvent.workstationName))
+                            {
+                                @_detailEvent.workstationName
+                                <span style="font-size:11px;color:var(--text-secondary)"> (workstation)</span>
+                            }
+                            else
+                            {
+                                <span>-</span>
+                            }
+                        </div>
                     </div>
                     <div>
                         <div class="form-label">LOGON TYPE</div>
                         <div class="mono">@GetLogonType(_detailEvent.logonType)</div>
                     </div>
+                    @if (!string.IsNullOrEmpty(_detailEvent.workstationName))
+                    {
+                        <div>
+                            <div class="form-label">WORKSTATION</div>
+                            <div class="mono">@_detailEvent.workstationName</div>
+                        </div>
+                    }
                     @if (!string.IsNullOrEmpty(_detailEvent.processName))
                     {
                         <div style="grid-column:1/-1">
@@ -519,8 +540,18 @@
     private string GetConfidenceClass(double c) => c >= 0.7 ? "high" : c >= 0.4 ? "medium" : "low";
     private string GetLogonType(string? t) => t switch
     {
-        "2" => "2 (Interactive)", "3" => "3 (Network)", "4" => "4 (Batch)",
-        "5" => "5 (Service)", "10" => "10 (RDP)", _ => t ?? "-"
+        "2"  => "2 – Interactive",
+        "3"  => "3 – Network",
+        "4"  => "4 – Batch",
+        "5"  => "5 – Service",
+        "7"  => "7 – Unlock",
+        "8"  => "8 – Network Cleartext",
+        "9"  => "9 – New Credentials",
+        "10" => "10 – Remote Interactive (RDP)",
+        "11" => "11 – Cached Interactive",
+        "12" => "12 – Cached Remote Interactive",
+        "13" => "13 – Cached Unlock",
+        _ => string.IsNullOrEmpty(t) ? "-" : t
     };
 
     public void Dispose()
@@ -541,6 +572,7 @@
     record EventDetailDto(long id, int eventId, long computerId, string? computerHostname,
         DateTimeOffset timeCreated, string severity, string? subjectUserName, string? subjectDomainName,
         string? targetUserName, string? targetDomainName, string? logonType, string? ipAddress,
-        string? processName, string? commandLine, string? rawXml, string? mitreTactic,
-        string? mitreTechnique, string? mitreTechniqueId, string? aiAnalysis, double? aiConfidence);
+        string? workstationName, string? processName, string? commandLine, string? rawXml,
+        string? mitreTactic, string? mitreTechnique, string? mitreTechniqueId,
+        string? aiAnalysis, double? aiConfidence);
 }

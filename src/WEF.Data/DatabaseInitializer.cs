@@ -31,6 +31,9 @@ public class DatabaseInitializer
         await SeedDefaultConfigurationAsync();
         await SeedDefaultEventRulesAsync();
         await MigrateRetentionDefaultsAsync();
+        await MigrateSysmonRulesAsync();
+        await MigrateEventRuleFiltersAsync();
+        await MigrateSysmonIncludeFiltersAsync();
 
         _logger.LogInformation("Database initialization complete.");
     }
@@ -168,6 +171,7 @@ public class DatabaseInitializer
                 IsEnabled = true,
                 IsBuiltIn = true,
                 GeneratesAlert = generates,
+                ExcludeFilter = GetExcludeFilter(eventId),
                 ThresholdCount = threshold,
                 ThresholdWindowSeconds = threshold.HasValue ? 300 : null,
                 RecommendedAction = GetRecommendedAction(eventId),
@@ -182,6 +186,22 @@ public class DatabaseInitializer
 
         return rules;
     }
+
+    // Accounts excluded from alerting for specific event IDs.
+    // Comma-separated; supports prefix* and *suffix wildcards.
+    // *$ = machine accounts (computer accounts always end with $)
+    private static string? GetExcludeFilter(int eventId) => eventId switch
+    {
+        // 4672: Special Privileges Assigned — suppress for built-in system accounts and machine accounts.
+        // Real threat: domain user or unknown account gaining special privileges unexpectedly.
+        4672 => "SYSTEM,LOCAL SERVICE,NETWORK SERVICE,*$",
+
+        // 4624/4634/4647: Normal logon/logoff — only alert on explicitly suspicious combinations,
+        // suppress noise from system accounts to reduce false positives.
+        4624 or 4634 or 4647 => "SYSTEM,LOCAL SERVICE,NETWORK SERVICE,*$",
+
+        _ => null
+    };
 
     private static (Severity Severity, bool GeneratesAlert, int? Threshold) GetEventDefaults(int eventId) => eventId switch
     {
@@ -412,6 +432,120 @@ public class DatabaseInitializer
         1102 => "Hunt query: Correlate all 1102 events with logon events in prior 24 hours on same machine. Look for privileged access followed by log clearing. Check backup/SIEM for the cleared events.",
         _ => "• Build baseline of normal event patterns for this event type\n• Look for statistical anomalies in frequency or source\n• Correlate with other IOC events on same hosts/users\n• Review MITRE ATT&CK for detection suggestions"
     };
+
+    private async Task MigrateEventRuleFiltersAsync()
+    {
+        // Apply ExcludeFilter to existing built-in rules that previously had none.
+        var updates = new Dictionary<int, string>
+        {
+            [4672] = "SYSTEM,LOCAL SERVICE,NETWORK SERVICE,*$",
+            [4624] = "SYSTEM,LOCAL SERVICE,NETWORK SERVICE,*$",
+            [4634] = "SYSTEM,LOCAL SERVICE,NETWORK SERVICE,*$",
+            [4647] = "SYSTEM,LOCAL SERVICE,NETWORK SERVICE,*$",
+        };
+
+        var changed = false;
+        foreach (var (eventId, filter) in updates)
+        {
+            var rule = await _db.EventRules.FirstOrDefaultAsync(r => r.EventId == eventId && r.IsBuiltIn);
+            if (rule != null && string.IsNullOrEmpty(rule.ExcludeFilter))
+            {
+                rule.ExcludeFilter = filter;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            await _db.SaveChangesAsync();
+            _logger.LogInformation("Applied ExcludeFilter to noisy built-in event rules");
+        }
+    }
+
+    private async Task MigrateSysmonRulesAsync()
+    {
+        if (await _db.EventRules.AnyAsync(r => r.LogSource == "Microsoft-Windows-Sysmon/Operational"))
+            return;
+
+        const string eid1Filter =
+            "powershell.exe,pwsh.exe,cmd.exe,wscript.exe,cscript.exe,mshta.exe," +
+            "rundll32.exe,regsvr32.exe,certutil.exe,bitsadmin.exe,psexec.exe,wmiprvse.exe";
+
+        const string eid3Filter =
+            "powershell.exe,pwsh.exe,cmd.exe,python.exe,java.exe," +
+            "rundll32.exe,regsvr32.exe,mshta.exe,AnyDesk.exe,TeamViewer.exe,PsExec.exe";
+
+        var sysmonRules = new[]
+        {
+            (Id: 1,  Name: "Sysmon: Process Created",              Severity: Severity.Low,           Alert: false, Risk: 3.0, Tactic: "Execution",          Technique: "Command and Scripting Interpreter",      TechId: "T1059",     Cat: ThreatCategory.Execution,         Filter: (string?)eid1Filter),
+            (Id: 3,  Name: "Sysmon: Network Connection",           Severity: Severity.Low,           Alert: false, Risk: 3.0, Tactic: "Command and Control", Technique: "Application Layer Protocol",             TechId: "T1071",     Cat: ThreatCategory.CommandAndControl, Filter: (string?)eid3Filter),
+            (Id: 8,  Name: "Sysmon: Remote Thread Created",        Severity: Severity.High,          Alert: true,  Risk: 8.5, Tactic: "Defense Evasion",    Technique: "Process Injection",                      TechId: "T1055",     Cat: ThreatCategory.PrivilegeEscalation, Filter: (string?)null),
+            (Id: 10, Name: "Sysmon: Process Access",               Severity: Severity.High,          Alert: true,  Risk: 8.0, Tactic: "Credential Access",   Technique: "OS Credential Dumping",                  TechId: "T1003",     Cat: ThreatCategory.CredentialDumping, Filter: (string?)null),
+            (Id: 11, Name: "Sysmon: File Created",                 Severity: Severity.Low,           Alert: false, Risk: 2.0, Tactic: "Persistence",         Technique: "Boot or Logon Autostart Execution",      TechId: "T1547",     Cat: ThreatCategory.None,              Filter: (string?)null),
+            (Id: 13, Name: "Sysmon: Registry Value Set",           Severity: Severity.Medium,        Alert: false, Risk: 5.0, Tactic: "Persistence",         Technique: "Modify Registry",                        TechId: "T1112",     Cat: ThreatCategory.Persistence,       Filter: (string?)null),
+            (Id: 22, Name: "Sysmon: DNS Query",                    Severity: Severity.Low,           Alert: false, Risk: 2.0, Tactic: "Command and Control", Technique: "Application Layer Protocol: DNS",         TechId: "T1071.004", Cat: ThreatCategory.CommandAndControl, Filter: (string?)null),
+            (Id: 23, Name: "Sysmon: File Deleted",                 Severity: Severity.Medium,        Alert: false, Risk: 5.0, Tactic: "Defense Evasion",    Technique: "Indicator Removal",                      TechId: "T1070",     Cat: ThreatCategory.DefenseEvasion,    Filter: (string?)null),
+            (Id: 25, Name: "Sysmon: Process Tampering",            Severity: Severity.Critical,      Alert: true,  Risk: 9.0, Tactic: "Defense Evasion",    Technique: "Process Injection",                      TechId: "T1055",     Cat: ThreatCategory.DefenseEvasion,    Filter: (string?)null),
+        };
+
+        foreach (var r in sysmonRules)
+        {
+            _db.EventRules.Add(new EventRule
+            {
+                EventId          = r.Id,
+                Name             = r.Name,
+                LogSource        = "Microsoft-Windows-Sysmon/Operational",
+                Severity         = r.Severity,
+                ThreatCategory   = r.Cat,
+                MitreTactic      = r.Tactic,
+                MitreTechnique   = r.Technique,
+                MitreTechniqueId = r.TechId,
+                IsEnabled        = true,
+                IsBuiltIn        = true,
+                GeneratesAlert   = r.Alert,
+                IncludeFilter    = r.Filter,
+                RiskScore        = r.Risk,
+                GroupName        = "Sysmon",
+                CreatedBy        = "SYSTEM"
+            });
+        }
+
+        await _db.SaveChangesAsync();
+        _logger.LogInformation("Seeded Sysmon event rules");
+    }
+
+    private async Task MigrateSysmonIncludeFiltersAsync()
+    {
+        // Apply IncludeFilter to existing Sysmon rules that were seeded without one.
+        // EID 1 and 3 are high-volume; only collect events from known-suspicious processes.
+        var updates = new Dictionary<int, string>
+        {
+            [1] = "powershell.exe,pwsh.exe,cmd.exe,wscript.exe,cscript.exe,mshta.exe," +
+                  "rundll32.exe,regsvr32.exe,certutil.exe,bitsadmin.exe,psexec.exe,wmiprvse.exe",
+            [3] = "powershell.exe,pwsh.exe,cmd.exe,python.exe,java.exe," +
+                  "rundll32.exe,regsvr32.exe,mshta.exe,AnyDesk.exe,TeamViewer.exe,PsExec.exe",
+        };
+
+        var changed = false;
+        foreach (var (eventId, filter) in updates)
+        {
+            var rule = await _db.EventRules.FirstOrDefaultAsync(
+                r => r.EventId == eventId &&
+                     r.LogSource == "Microsoft-Windows-Sysmon/Operational" &&
+                     r.IsBuiltIn);
+            if (rule != null && string.IsNullOrEmpty(rule.IncludeFilter))
+            {
+                rule.IncludeFilter = filter;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            await _db.SaveChangesAsync();
+            _logger.LogInformation("Applied IncludeFilter to Sysmon EID 1 and EID 3 rules");
+        }
+    }
 
     public static string HashPassword(string password)
     {
